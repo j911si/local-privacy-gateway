@@ -91,6 +91,7 @@ print(gateway.session("conv").pseudonymize(sys.argv[1]), flush=True)
 os.kill(os.getpid(), signal.SIGKILL)
 """
 
+@pytest.mark.posix_only
 
 def test_killed_process_keeps_its_committed_mappings(tmp_path: Path) -> None:
     paths = {

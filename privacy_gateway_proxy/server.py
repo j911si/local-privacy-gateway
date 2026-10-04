@@ -63,7 +63,7 @@ RESPONSE_DROP_HEADERS = {"content-length", "content-encoding", "transfer-encodin
 UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 SESSION_CACHE_SIZE = 64
 DEBUG_FILE_MODE = 0o600
-DEBUG_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW
+DEBUG_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 LOGGED_SEGMENTS = 2
 ID_SEGMENT_RE = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 # Path segments the logs may show: the API version and the route words of the Anthropic API.

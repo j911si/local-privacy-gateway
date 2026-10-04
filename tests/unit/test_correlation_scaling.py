@@ -158,6 +158,7 @@ def label_names(k: int) -> str:
     return "".join(f"Kontoinhaber: {names[2 * i]} {names[2 * i + 1]}\n" for i in range(k))
 
 
+@pytest.mark.posix_only
 @pytest.mark.parametrize("payload", [generic_ids, label_names])
 def test_many_groups_scale_linearly(default_config: Config, payload: Callable[[int], str]) -> None:
     pipeline = Pipeline(default_config)

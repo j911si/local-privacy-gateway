@@ -165,6 +165,7 @@ def _timed(body: dict[str, Any]) -> float:
 def _wide(n: int) -> dict[str, Any]:
     return {**BASE, "x_extra": {f"k{index}": {"v": 1} for index in range(n)}}
 
+@pytest.mark.posix_only
 
 def test_collecting_keys_is_linear() -> None:
     n = 20_000

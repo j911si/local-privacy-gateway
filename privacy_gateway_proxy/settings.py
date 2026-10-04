@@ -130,7 +130,8 @@ def is_normal_path(path: str) -> bool:
 def _read_token_file(path: Path) -> str:
     try:
         mode = path.stat().st_mode
-        if mode & (stat.S_IRWXG | stat.S_IRWXO):
+        # Windows always reports 0o666/0o444; there the profile ACLs protect the token
+        if os.name != "nt" and mode & (stat.S_IRWXG | stat.S_IRWXO):
             raise ConfigError(f"auth token file must not be accessible to group or others: {path}")
         token = path.read_text(encoding="utf-8").strip()
     except OSError as exc:

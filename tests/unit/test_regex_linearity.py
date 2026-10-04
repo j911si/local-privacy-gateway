@@ -5,12 +5,15 @@ from __future__ import annotations
 import gc
 import random
 import re
-import resource
 import signal
 import statistics
+import sys
 from collections.abc import Callable, Iterator
 
 import pytest
+
+if sys.platform != "win32":
+    import resource
 
 from privacy_gateway.config import Config
 from privacy_gateway.detect import context, patterns, structured
@@ -32,6 +35,9 @@ def _hard_timeout() -> Iterator[None]:
     def _expired(signum: int, frame: object) -> None:
         raise TimeoutError(f"regex scan exceeded {HARD_TIMEOUT_S}s")
 
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
     previous = signal.signal(signal.SIGALRM, _expired)
     signal.alarm(HARD_TIMEOUT_S)
     try:
@@ -100,6 +106,8 @@ def assert_linear(
     input cannot hide behind a favourable first pair; it is skipped only when it would exceed
     MAX_SECONDS even for a linear scan.
     """
+    if sys.platform == "win32":
+        pytest.skip("CPU time on Windows is too coarse (about 15.6 ms) to compare runs")
     ratios: list[float] = []
     last_large = 0.0
     for size in (n // 2, 2 * n, 8 * n):

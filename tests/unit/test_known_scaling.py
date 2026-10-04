@@ -209,6 +209,7 @@ def phones(k: int) -> tuple[dict[str, session.Known], str]:
     return known, text
 
 
+@pytest.mark.posix_only
 @pytest.mark.parametrize("case", [emails, phones])
 def test_many_known_values_scale_linearly(
     default_config: Config, case: Callable[[int], tuple[dict[str, session.Known], str]]
@@ -317,6 +318,7 @@ def names(k: int) -> tuple[dict[str, session.Known], str]:
     known = {form: ("PERSON_FULL_NAME", f"<P_{i:03d}>") for i, form in enumerate(forms)}
     return known, "".join(f"<P_{i:03d}> sagt {form}.\n" for i, form in enumerate(forms))
 
+@pytest.mark.posix_only
 
 def test_many_multi_word_names_scale_linearly(default_config: Config) -> None:
     """Measured without the cyclic GC, whose passes over 20k compiled patterns add noise."""

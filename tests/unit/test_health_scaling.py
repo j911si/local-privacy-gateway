@@ -110,6 +110,7 @@ def best_of_two(scan: Callable[[], object]) -> float:
     return min(timings)
 
 
+@pytest.mark.posix_only
 @pytest.mark.parametrize(
     "unit", ["Diagnose: Diabetes, Hypertonie, Asthma.\n", "Diagnose: Asthma, "]
 )

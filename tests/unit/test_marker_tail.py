@@ -91,6 +91,9 @@ def hard_timeout() -> Iterator[None]:
     def _expired(signum: int, frame: object) -> None:
         raise TimeoutError(f"marker scan exceeded {HARD_TIMEOUT_S}s")
 
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
     previous = signal.signal(signal.SIGALRM, _expired)
     signal.alarm(HARD_TIMEOUT_S)
     try:

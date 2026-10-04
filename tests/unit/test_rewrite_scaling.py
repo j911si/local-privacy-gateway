@@ -57,6 +57,7 @@ def timed(text: str, replacements: list[tuple[Span, str]]) -> float:
         best = min(best, time.process_time() - started)
     return best
 
+@pytest.mark.posix_only
 
 def test_many_replacements_in_a_large_text_scale_linearly() -> None:
     def make(n: int) -> tuple[str, list[tuple[Span, str]]]:
