@@ -117,6 +117,7 @@ def test_events_are_appended(tmp_path: Path) -> None:
     assert [event["event"] for event in _read(path)] == ["vault_purge", "error", "restore"]
 
 
+@pytest.mark.posix_only
 def test_file_and_parent_directory_permissions(tmp_path: Path) -> None:
     path = tmp_path / "logs" / "audit.jsonl"
     AuditLog(path).vault_purge(1)
@@ -124,6 +125,7 @@ def test_file_and_parent_directory_permissions(tmp_path: Path) -> None:
     assert os.stat(path.parent).st_mode & 0o777 == 0o700
 
 
+@pytest.mark.posix_only
 def test_existing_file_and_directory_permissions_are_corrected(tmp_path: Path) -> None:
     path = tmp_path / "logs" / "audit.jsonl"
     path.parent.mkdir()
@@ -193,8 +195,9 @@ def test_request_log_writes_a_v2_line_into_the_utc_day_file(tmp_path: Path) -> N
     assert record["event"] == "proxy_request"
     assert record["ts"] == "2026-11-09T07:00:00+00:00"
     assert record["verdict"] == "ok"
-    assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
-    assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+    if os.name != "nt":
+        assert stat.S_IMODE(os.stat(directory).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
 
 
 def test_request_log_appends(tmp_path: Path) -> None:

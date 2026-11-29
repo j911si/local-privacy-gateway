@@ -137,6 +137,7 @@ def _timed(data: str) -> float:
         best = min(best, time.process_time() - started)
     return best
 
+@pytest.mark.posix_only
 
 def test_the_base64_check_is_linear_on_a_near_miss() -> None:
     n = 2_000_000

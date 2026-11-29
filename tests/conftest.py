@@ -21,6 +21,7 @@ GUARD.install()
 
 def pytest_configure(config: pytest.Config) -> None:
     config.pluginmanager.register(GuardPlugin(GUARD), "isolation-guard")
+    config.addinivalue_line("markers", "posix_only: needs POSIX permissions, symlinks or launchd")
 
 
 @cache
@@ -70,6 +71,7 @@ def _audit_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
     for name, relative in HOME_DIRS.items():
         monkeypatch.setenv(name, str(home / relative))
     for name in UNSET_ENV:
@@ -89,6 +91,15 @@ def _private_paths(tmp_path: Path) -> dict[str, str]:
         "PGW_VAULT_KEY_FILE": str(root / "vault.key"),
         "PGW_AUDIT_LOG": str(root / "audit.jsonl"),
     }
+
+
+def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
+    if os.name != "nt":
+        return
+    skip = pytest.mark.skip(reason="POSIX permissions, symlinks and launchd are not available on Windows")
+    for item in items:
+        if "posix_only" in item.keywords:
+            item.add_marker(skip)
 
 
 @pytest.fixture

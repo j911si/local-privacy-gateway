@@ -3,15 +3,15 @@
 from __future__ import annotations
 
 import os
-import pwd
 from pathlib import Path
 
 import pytest
+from isolation_guard import real_homes
 
 from privacy_gateway import Gateway
 from privacy_gateway_proxy.settings import ProxySettings, audit_dir_for
 
-REAL_HOME = Path(pwd.getpwuid(os.getuid()).pw_dir)
+REAL_HOME = Path(real_homes(os.environ)[0])
 
 DEFAULT_PATHS = ("PGW_VAULT_DB", "PGW_VAULT_KEY_FILE", "PGW_AUDIT_LOG", "PGW_AUDIT_LOG_DIR")
 

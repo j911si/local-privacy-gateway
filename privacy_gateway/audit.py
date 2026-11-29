@@ -12,7 +12,7 @@ from pathlib import Path
 DAILY_FILE = re.compile(r"^audit-(\d{4}-\d{2}-\d{2})\.jsonl$")
 RETENTION_DAYS = 180
 RECORD_VERSION = 2
-APPEND_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+APPEND_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
 
 
 class AuditLog:
@@ -102,7 +102,8 @@ class AuditLog:
         os.chmod(parent, 0o700)
         record = {"ts": datetime.now(UTC).isoformat(), "event": event, **fields}
         descriptor = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.fchmod(descriptor, 0o600)
+        if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -134,7 +135,8 @@ class RequestAuditLog:
         path = self.directory / f"{self._prefix}-{today.isoformat()}.jsonl"
         record = {"v": RECORD_VERSION, "event": event, "ts": now.isoformat(), **fields}
         descriptor = os.open(path, APPEND_FLAGS, 0o600)
-        os.fchmod(descriptor, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         return path
