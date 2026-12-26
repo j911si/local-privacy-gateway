@@ -30,10 +30,9 @@ Also planned for 0.2.1:
 
 - Windows support (PR #5 by a contributor), merged only after a `windows-latest` CI job checks the
   effective ACLs of the vault key file and the proxy auth token file.
-- Requests with large tool lists: tool definitions can contain values the rules classify as card
-  numbers, e-mail addresses or tax IDs, and the default `PGW_PROXY_UNCHECKED_FIELDS=block` then
-  refuses the whole request with 422. The cause is being analysed; a real value in an unchecked
-  field will still be blocked.
+- Requests with large tool lists: the nil UUID in tool schemas no longer counts as a card number.
+  E-mail addresses and tax IDs in tool descriptions still refuse the whole request with 422; whether
+  descriptions may be pseudonymized is open and not part of 0.2.1.
 - Build dependencies pinned by hash in CI.
 
 ### After 0.2.1

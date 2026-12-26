@@ -4,16 +4,14 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
-
-Planned as 0.2.1.
+## 0.2.1 (not released yet)
 
 ### Added
-- Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). A vault key
-  or auth token file that broad groups such as Users can open is refused, as with the mode check on
-  POSIX.
-- CI job on `windows-latest` that also checks the effective ACLs of the key and token files, inside
-  and outside the user profile.
+- Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). The
+  vault, its key, the auth token file, audit logs, debug dumps and CLI output files are refused when
+  their ACL lets in anyone but the user, `SYSTEM` and Administrators, or cannot be read.
+- CI job on `windows-latest` that also checks these ACLs on real files, inside and outside the user
+  profile.
 - Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked
   body is read), `PGW_PROXY_MAX_CONCURRENT` (4 slots) and `PGW_PROXY_ADMISSION_WAIT` (60 s). New
   answers before any upstream call: 408 for a stalled body, 499 when the client has gone, 503
