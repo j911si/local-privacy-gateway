@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
@@ -98,8 +99,10 @@ def _ensure_private_parent(path: Path) -> None:
 
 def _restrict(db_path: Path) -> None:
     """Keep the database and its WAL side files readable by the owner only."""
-    for suffix in ("", "-wal", "-shm"):
+    for suffix in ("", "-wal", "-shm", "-journal"):
         side = Path(f"{db_path}{suffix}")
+        if os.name == "nt" and os.path.islink(side):  # also one without a target yet
+            raise PermissionError(errno.EACCES, "a symbolic link is refused", str(side))
         try:
             os.chmod(side, 0o600)
             # Windows only: on POSIX closing a second descriptor would drop SQLite's file locks
@@ -151,7 +154,6 @@ class Vault:
         self._db_path = db_path
         if os.name == "nt":  # check before SQLite writes anything, its side files included
             refuse_open_folder(db_path.parent)
-            db_path.touch()
             _restrict(db_path)
         self._conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1000)
         self._conn.execute("PRAGMA journal_mode=WAL")

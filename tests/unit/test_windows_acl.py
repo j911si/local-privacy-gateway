@@ -16,7 +16,7 @@ from privacy_gateway import windows_acl
 from privacy_gateway.audit import AuditLog, RequestAuditLog
 from privacy_gateway.cli import _write_private
 from privacy_gateway.vault import Vault, load_or_create_key
-from privacy_gateway.windows_acl import refuse_if_open, sddl_is_private
+from privacy_gateway.windows_acl import refuse_if_open, refuse_open_folder, sddl_is_private
 from privacy_gateway_proxy.settings import ConfigError, ProxySettings, _read_token_file
 
 windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
@@ -198,7 +198,7 @@ def test_an_open_core_log_is_found_under_any_name(
             server.create_app(ProxySettings(audit_dir=folder / "requests"), gateway)
 
 
-@pytest.fixture(params=["share", "mapped drive", "link to a share"])
+@pytest.fixture(params=["share", "mapped drive", "subst drive", "link to a share"])
 def remote(folder: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
     """`folder`, private and on this machine, reached over the network."""
     share, rest = f"\\\\localhost\\{folder.drive[0]}$", folder.relative_to(folder.anchor)
@@ -210,6 +210,10 @@ def remote(folder: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
         subprocess.run(["net", "use", "Q:", share], check=True, capture_output=True)
         yield Path("Q:\\") / rest
         subprocess.run(["net", "use", "Q:", "/delete", "/y"], check=True, capture_output=True)
+    elif request.param == "subst drive":
+        subprocess.run(["subst", "R:", share], check=True, capture_output=True)
+        yield Path("R:\\") / rest
+        subprocess.run(["subst", "R:", "/d"], check=True, capture_output=True)
     else:
         link = folder.parent / f"{folder.name}-link"
         link.symlink_to(unc, target_is_directory=True)
@@ -271,6 +275,32 @@ def test_only_a_known_local_drive_is_accepted(
         else:
             with pytest.raises(PermissionError, match="not on a local drive"):
                 refuse_if_open(handle.fileno(), tmp_path / "file")
+
+
+@windows_only
+@pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
+def test_a_dangling_link_in_the_vault_folder_is_refused(folder: Path, suffix: str) -> None:
+    target = folder / "elsewhere"
+    (folder / f"vault.db{suffix}").symlink_to(target)
+    with pytest.raises(PermissionError, match="symbolic link"):
+        _vault(folder)
+    assert not target.exists()
+
+
+@windows_only
+def test_a_dangling_log_link_stops_the_start(folder: Path) -> None:
+    link = folder / "events.log"
+    link.symlink_to(folder / "elsewhere")
+    with pytest.raises(OSError):
+        refuse_open_folder(folder, link)
+    assert not (folder / "elsewhere").exists()
+
+
+def test_windows_error_2_is_no_missing_file(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The vault skips side files that are absent; a failed check must not look like one."""
+    monkeypatch.setattr("ctypes.get_last_error", lambda: 2, raising=False)
+    with pytest.raises(PermissionError, match="Windows error 2"):
+        windows_acl._checked(0)
 
 
 @windows_only
