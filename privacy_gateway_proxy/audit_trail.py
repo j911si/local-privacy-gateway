@@ -199,6 +199,7 @@ def entry(
     failed_index: int | None = None,
     failed_leaks: list[Leak] | None = None,
     upstream_status: int | None = None,
+    refused: dict[str, object] | None = None,
 ) -> dict[str, object]:
     """The `proxy_request` v2 fields (without `v`, `event`, `ts`); never carries a value."""
     fields: list[dict[str, object]] = []
@@ -257,6 +258,7 @@ def entry(
                 ],
             },
         },
+        **({"refused": refused} if refused is not None else {}),
     }
 
 

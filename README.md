@@ -988,7 +988,8 @@ On any other address (`0.0.0.0`, `[::]`, a LAN or VPN address) the proxy refuses
 a token. The check covers every route except `GET /health`, which answers `{"status":"ok"}` and
 nothing else. Claude Code also sends `HEAD /api/hello` without the `x-pgw-auth` header, so with a
 token set that request gets 401 and nothing goes upstream. In a test on 2026-11-28 the session
-went on normally after it. `PGW_PROXY_ALLOW_UNAUTHENTICATED=1` overrides the refusal; that setup is unsafe and
+went on normally after it. Each such 401 also writes a request log line (`refused`, see
+[Request log (v2)](#request-log-v2)), at most one per minute. `PGW_PROXY_ALLOW_UNAUTHENTICATED=1` overrides the refusal; that setup is unsafe and
 the startup log says so.
 
 Besides loopback the proxy binds only to explicit private addresses (RFC 1918, `100.64.0.0/10`,
@@ -1053,8 +1054,8 @@ Limits of this setup:
 | 400 | `privacy_gateway_session` | The session key does not match `[A-Za-z0-9._-]{1,64}`. |
 | 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list, or the rules found something in a path segment. Nothing is sent upstream. |
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
-| 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream. |
-| 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. |
+| 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream, the body is not read. |
+| 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. Nothing is sent upstream, the body is not read. |
 | 408 | `privacy_gateway_request_timeout` | The request body stopped arriving for `PGW_PROXY_ADMISSION_WAIT` seconds. Nothing is sent upstream. |
 | 413 | `privacy_gateway_too_large` | Request body larger than `PGW_PROXY_MAX_BODY_BYTES` (32 MiB). Nothing is sent upstream. |
 | 422 | `privacy_gateway_rejected` | `POST` to `/v1/messages…` that cannot be transformed: `Content-Encoding` set, or a sub-path such as `/v1/messages/batches`. Also any `POST`/`PUT`/`PATCH`/`DELETE` to another path not listed in `PGW_PROXY_PASSTHROUGH_PATHS`, and a `GET`/`HEAD`/`OPTIONS` with a body. Nothing is sent upstream. |
@@ -1177,7 +1178,7 @@ Each line lists every field of the request:
   detection finds something that is not a token) or `unknown_token` (a token this session never
   issued).
 - `verdict` is `ok`, `ok_with_unchecked_findings`, `blocked` or `error` (upstream connection
-  failed, rescan timeout, or a request was rejected). `ok_with_unchecked_findings` means nothing
+  failed, rescan timeout, or a request was rejected, including 401 and 403). `ok_with_unchecked_findings` means nothing
   was blocked, but the rescan found something in at least one unchecked field that was forwarded
   (a non-blocking class, a known client value, or anything with
   `PGW_PROXY_UNCHECKED_FIELDS=allow`); look at the `observed` lists of the `unchecked` fields. A request with a body that is not a JSON object, a
@@ -1189,6 +1190,16 @@ Each line lists every field of the request:
   (`#2`, `#3`). The restore removes it again when the key has a reversible token. A redacted key
   keeps the suffix, and a key that already ends in `#2` in your own data can lose it. `coverage` counts values and keys separately as
   `checked_fields` and `checked_keys`, next to `unchecked_fields`.
+- A 401 or 403 adds `refused`: `status`, `reason` (`auth_missing`: no `x-pgw-auth` header or an
+  empty one; `auth_invalid`: a wrong token; `host_refused`: the `Host` header is not loopback),
+  `method` and `suppressed`. The line has `verdict: error`, a `path` shortened like every other
+  path and no query. It never holds the token, a header value, the host, the body or the client
+  address. Per reason and path group (`/v1/messages`, `/v1/messages/count_tokens`, everything
+  else) at most one line is written per 60 seconds; the refusals in between are only counted and
+  appear as `suppressed` in the next line of that group. The count after the last line of a flood
+  shows only with the next refusal and is lost on restart. The same limit applies to the
+  `refused 401 on …` warning in the service log and to the old `audit.jsonl` event. No other line
+  has `refused`.
 - Query strings are forwarded only with the parameters `beta`, `limit`, `before_id` and `after_id`
   and values of letters, digits and `_.:-` (up to 128 characters); anything else is refused with
   HTTP 400. The access log of uvicorn never shows the query.
