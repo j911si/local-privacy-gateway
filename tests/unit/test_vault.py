@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 
 from privacy_gateway.model import VaultError
-from privacy_gateway.vault import Vault, load_or_create_key
+from privacy_gateway.vault import Vault, _restrict, load_or_create_key
 
 SECRET_VALUE = "Müller-Lüdenscheidt 🔐 DE89370400440532013000"
 
@@ -105,6 +105,23 @@ def test_existing_database_files_are_restricted_to_0600(tmp_path: Path) -> None:
         for path in tmp_path.glob("store/vault.db*"):
             assert os.stat(path).st_mode & 0o777 == 0o600, path
     assert os.stat(db_path.parent).st_mode & 0o777 == 0o700
+
+
+def test_a_side_file_removed_by_another_process_is_no_error(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    db_path = tmp_path / "vault.db"
+    for suffix in ("", "-wal", "-shm"):
+        Path(f"{db_path}{suffix}").touch()
+    chmod = os.chmod
+
+    def vanishing(path: Path, mode: int) -> None:
+        if str(path).endswith("-wal"):
+            path.unlink()
+        chmod(path, mode)
+
+    monkeypatch.setattr("privacy_gateway.vault.os.chmod", vanishing)
+    _restrict(db_path)
 
 
 def test_round_trip_with_umlauts_and_emoji(vault: Vault) -> None:
