@@ -129,7 +129,7 @@ Rules: track `content_block_start` types by `index`. For `text_delta` on a text 
 - Restoration inside streamed `input_json_delta` is emitted at block end, so tool calls appear slightly later in the stream (typically < 1 s).
 - Thinking blocks keep tokens; they are not restored (signed content).
 - The holdback covers bracket-less token fragments up to 40 uppercase characters; longer fragments are emitted as-is.
-- One proxy process serves one vault and one config; multi-user operation on the Worker needs per-user vault keys (out of scope).
+- One proxy process serves one vault and one config; multi-user operation on a server needs per-user vault keys (out of scope).
 - Overlap rule refined during integration: a finding that **strictly contains** a session finding wins, so a full name around a known last name (or a URL around a known hostname) is tokenized as a whole instead of leaving the uncovered part in the clear. The token survives because correlation propagates a group's single session token to the merged entity; when correlation cannot join the two (different classes, e.g. hostname inside a URL), the longer value gets a token of its own.
 - A session only recognizes the surface forms it has stored. A bare last name whose full name is known is **not** re-linked in a later call, so it can receive a second token (or, without a context marker, stay undetected).
 - `server.py` keeps at most 64 `GatewaySession` instances (most recently used); a conversation that falls out of the cache is reloaded from the vault, which is correct but loses the in-memory counters cache for one call.
