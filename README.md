@@ -293,7 +293,7 @@ stored token is lost.
 | `PGW_PROXY_DEBUG_DIR` | unset | Directory for one JSON dump per transformed request (mode `0600` in a `0700` directory). Contains the **pseudonymized** body. |
 | `PGW_PROXY_RESCAN_BUDGET` | `10` | Seconds the rescan of one request may take; must be finite and above zero. Past it the request fails with 503 and nothing is sent. |
 | `PGW_PROXY_MAX_BODY_BYTES` | `33554432` (32 MiB) | Largest request body the proxy reads, see [Availability limits](#availability-limits). Must be above zero. |
-| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may be read and checked at the same time, see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may hold a slot at the same time (bodies are read in parallel, detection still runs one request at a time), see [Availability limits](#availability-limits). Must be above zero. |
 | `PGW_PROXY_ADMISSION_WAIT` | `60` | Seconds a request waits for a free slot before it gets 503; finite and above zero. |
 | `PGW_PROXY_PASSTHROUGH_PATHS` | unset (empty) | Comma-separated exact paths that may receive `POST`/`PUT`/`PATCH`/`DELETE` and are forwarded unchanged. Every other such request outside `/v1/messages` and `/v1/messages/count_tokens` gets 422. |
 | `PGW_PROXY_AUTH_TOKEN` | unset | When set, every request except `GET /health` needs the header `x-pgw-auth` with this value, else 401. The header is never forwarded or logged. `install-launchd` refuses this variable; use the file variant. |
