@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import ConfigError
 from privacy_gateway.windows_acl import refuse_if_open
 from privacy_gateway_proxy.tool_policy import KEEP_TOKEN, ToolRule, check_settings, load_policy
@@ -130,6 +131,7 @@ def is_normal_path(path: str) -> bool:
 
 def _read_token_file(path: Path) -> str:
     try:
+        refuse_remote_location(path)
         with path.open(encoding="utf-8") as handle:
             refuse_if_open(handle.fileno(), path)
             mode = os.fstat(handle.fileno()).st_mode
