@@ -100,12 +100,14 @@ def _restrict(db_path: Path) -> None:
     """Keep the database and its WAL side files readable by the owner only."""
     for suffix in ("", "-wal", "-shm"):
         side = Path(f"{db_path}{suffix}")
-        if side.exists():
+        try:
             os.chmod(side, 0o600)
             # Windows only: on POSIX closing a second descriptor would drop SQLite's file locks
             if os.name == "nt":
                 with side.open("rb") as handle:
                     refuse_if_open(handle.fileno(), side)
+        except FileNotFoundError:
+            continue  # absent, or just removed by another process closing the database
 
 
 def load_or_create_key(path: Path) -> bytes:
