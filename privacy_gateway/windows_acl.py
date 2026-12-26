@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import ctypes
 import errno
 import os
 import re
@@ -42,7 +41,12 @@ def refuse_if_open(descriptor: int, path: Path) -> None:
         )
 
 
+# ctypes is imported inside the functions, so no other module can pick it up from this one
+
+
 def _checked(succeeded: int) -> None:
+    import ctypes
+
     if not succeeded:
         error = ctypes.get_last_error()  # type: ignore[attr-defined]
         raise OSError(error, "cannot read the file permissions")
@@ -50,6 +54,7 @@ def _checked(succeeded: int) -> None:
 
 def _file_sddl(descriptor: int) -> str:
     """Owner and effective DACL of the opened file itself, not of whatever the path names now."""
+    import ctypes
     import msvcrt
 
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
@@ -75,6 +80,8 @@ def _file_sddl(descriptor: int) -> str:
 
 def _user_sid() -> str:
     """SID of the account this process runs as."""
+    import ctypes
+
     advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined]
     kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
     token, text = ctypes.c_void_p(), ctypes.c_void_p()
