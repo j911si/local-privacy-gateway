@@ -4,6 +4,28 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+Planned as 0.2.1. Lines marked TODO describe work in progress; they are not results.
+
+### Added
+- TODO (PR #5, PLUCNT): Windows support. Not merged yet.
+- TODO: Windows CI job (`windows-latest`) that checks the effective ACLs of the vault key file and
+  the proxy auth token file. Required before PR #5 is merged.
+- TODO: size limit for the scanned text and an admission limit for concurrent large requests.
+
+### Fixed
+- TODO: HTTP 422 for requests with large tool lists (blocking-class findings in tool
+  definitions). Cause under analysis; the blocking of real values stays as it is.
+- `docs/AGENT-INSTALL.md`: a `POST /v1/messages` with a non-JSON body returns 400
+  `invalid_request_error`, not 422 (Prompt A and its copy in the README).
+- `docs/AGENT-INSTALL.md` and the example systemd unit no longer tell OAuth/subscription users to
+  set `PGW_PROXY_TRANSFORM_SYSTEM=0`. Since 0.2.0 the default works with an OAuth login. With `0`
+  and the default `PGW_PROXY_UNCHECKED_FIELDS=block`, a `/home/<name>/` path in the system prompt
+  blocks every request with 422.
+- README, Access control: Claude Code sends `HEAD /api/hello` without the `x-pgw-auth` header; with
+  a token set it gets 401 and the session goes on.
+
 ## 0.2.0 – 2026-11-28
 
 ### Security

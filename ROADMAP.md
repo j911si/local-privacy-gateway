@@ -13,7 +13,7 @@ The version numbers after 0.2.0 are planning targets, not commitments.
 | Version | Focus |
 |---|---|
 | 0.2.0 | Public alpha: GitHub release, PyPI package |
-| 0.2.1 | Stability, resource limits and parallel requests (see below) |
+| 0.2.1 | Stability, resource limits, parallel requests, Windows support and large tool lists (see below) |
 | 0.3.0 | International detection and country packs |
 | 0.9.0 | Release candidate |
 | 1.0.0 | Stable, production-ready gateway |
@@ -25,6 +25,27 @@ is scanned, an admission limit that answers at once while a large scan runs, the
 connect timeout measured only after detection, a check for a disconnected client before the
 request goes upstream, and a memory limit in the example service unit. Moving detection off the
 event loop follows after that.
+
+Also planned for 0.2.1:
+
+- Windows support (PR #5 by a contributor), merged only after a `windows-latest` CI job checks the
+  effective ACLs of the vault key file and the proxy auth token file.
+- Requests with large tool lists: tool definitions can contain values the rules classify as card
+  numbers, e-mail addresses or tax IDs, and the default `PGW_PROXY_UNCHECKED_FIELDS=block` then
+  refuses the whole request with 422. The cause is being analysed; a real value in an unchecked
+  field will still be blocked.
+- Build dependencies pinned by hash in CI.
+
+### After 0.2.1
+
+No version assigned yet.
+
+- PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
+  closed (design discussion in issue #6, concept in progress). Today images and PDFs pass
+  unchanged and unscanned.
+- German legal identifiers (court file numbers, tax numbers, commercial and land register),
+  announced by a contributor in issue #1 as a separate PR with synthetic test data.
+- Known gaps inside the covered formats listed in [docs/COVERAGE.md](docs/COVERAGE.md#6-unsupported).
 
 ## Strategic focus: international detection
 
@@ -121,7 +142,6 @@ A row appears only when tests back it.
 
 ## Other planned work
 
-- Windows support in CI.
 - TLS between clients and a proxy on a private network, and per-client session separation.
 - Detection inside the proxy off the event loop, so one large request does not hold other
   sessions (after the 0.2.1 limits).
