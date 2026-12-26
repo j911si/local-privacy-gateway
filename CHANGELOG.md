@@ -30,7 +30,7 @@ All notable changes to this project are documented in this file. The format foll
   at message level. Before, blocking classes in them led to 422 and other classes went out in clear
   text.
 - README, What is transformed: the list of unchanged fields said they are not scanned. They are read
-  by the rescan; only images and base64 documents are not.
+  by the rescan; only the data of base64 images and documents is not.
 - A digit run made only of zeros no longer counts as a valid card number. Zod writes the nil UUID
   `00000000-0000-0000-0000-000000000000` into the `pattern` of `format: uuid` schemas, the zeros
   passed the Luhn check, and with `PGW_PROXY_UNCHECKED_FIELDS=block` every request carrying such a

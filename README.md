@@ -17,7 +17,8 @@ pseudonymization, not anonymization — secrets that must never come back use ir
 Tested on macOS, Linux and Windows 11 (see [Windows](#windows) for the differences). The library
 and the `pgw` CLI are plain Python. The bundled service
 installer is launchd-only; a systemd user unit for Linux is documented below, with a Tailscale variant that binds to a private-network address so several machines can share one proxy. Every
-request to `/v1/messages` also writes an audit entry without any values. Per field it says what was replaced
+request to `/v1/messages` also writes an audit entry without any values (repeated 401 and 403
+answers are summed up once a minute). Per field it says what was replaced
 and what was forwarded unchecked, and it records whether a final rescan of the outgoing body found
 anything.
 
@@ -729,8 +730,8 @@ Never changed. The rescan reads their text and blocks the request on a
   `context` and `citations` of a block.
 - `tools` definitions, `metadata` and `model`.
 
-Never changed and **not readable for the rescan**: `image` blocks and `document` blocks with a
-base64 source, whatever their media type. Any value inside them goes out.
+Never changed and **not readable for the rescan**: the `data` of a well-formed base64 source in an
+`image` or `document` block, `text/plain` included. Any value inside it goes out.
 
 A user name inside a home-directory path is personal data too. `/Users/<name>/`, `/home/<name>/`
 and `C:\Users\<name>\` give a `PERSON_USERNAME` finding for the `<name>` part, so the path comes
@@ -1079,7 +1080,7 @@ Upstream status codes and error bodies are passed through unchanged.
 
 ```bash
 $ curl -s -X POST http://127.0.0.1:8787/v1/messages -H 'content-type: application/json' -d 'not json'
-{"type":"error","error":{"type":"privacy_gateway_rejected","message":"request body is not a transformable JSON object"}}
+{"type":"error","error":{"type":"invalid_request_error","message":"request body must be a JSON object"}}
 ```
 
 ### Availability limits
@@ -1092,8 +1093,9 @@ proxy had before it became a setting. It leaves room for Claude Code requests th
 A request holds one of `PGW_PROXY_MAX_CONCURRENT` slots from reading its body until the upstream
 call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. A body
 that stops arriving for `PGW_PROXY_ADMISSION_WAIT` seconds gets 408 and frees its slot. Every
-408, 413, 499 and 503 in the table above writes a `proxy_request` line with `verdict: error` and a warning without
-values in the service log (`refused 413 on /v1/messages before the upstream call`).
+408, 413, 499 and 503 in the table above writes a `proxy_request` line with `verdict: error`, and
+all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
+log (`refused 413 on /v1/messages before the upstream call`).
 
 Detection runs on the event loop. While one large request is checked, `/health` and every other
 request wait: 1 MiB of synthetic prose took about 8 s on the development machine, and `/health`
@@ -1441,12 +1443,11 @@ Supporting properties:
   input and `STRASSE` in the output would not be flagged.
 - **Availability of the proxy.** Detection runs on the proxy's event loop, so one large request
   holds every other request and `/health` until it is done (1 MiB of prose about 29 s, measured
-  with a cold vault). Requests that wait longer than the 10 s connect timeout meanwhile fail with
-  502 (11 of 14 in a test with four 256 KiB and ten small requests). Nothing is forwarded in
-  clear text because of it. There is no admission limit and no time budget for the
-  pseudonymization itself (the rescan stops after 10 s with 503), memory grows by about 220 MiB
-  per MiB of input, and a request whose client has disconnected is still sent upstream.
-  Resource limits and parallel requests are the focus of 0.2.1 ([roadmap](ROADMAP.md)).
+  with a cold vault and 0.2.0). Nothing is forwarded in clear text because of it. The
+  [availability limits](#availability-limits) bound the body size and the number of admitted
+  requests, but there is no time budget for the pseudonymization itself (the rescan stops after
+  10 s with 503). Moving detection off the event loop is planned after 0.2.1
+  ([roadmap](ROADMAP.md)).
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.

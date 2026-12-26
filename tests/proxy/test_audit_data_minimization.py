@@ -58,7 +58,6 @@ UNCHECKED_KEYS = {"path", "status", "reason", "chars", "observed"}
 FINDING_KEYS = {"cls", "start", "end", "token", "policy", "confidence", "stage"}
 LEAK_KEYS = {"kind", "cls", "start", "end"}
 OBSERVED_KEYS = {"cls", "count"}
-REFUSED_KEYS = {"status", "reason", "method", "suppressed"}
 OUTGOING_KEYS = {"sha256", "bytes", "leakage", "upstream_status", "rescan"}
 RESCAN_KEYS = {"status", "reason", "findings"}
 RESCAN_FINDING_KEYS = {"path", "cls", "start", "end"}
@@ -135,8 +134,7 @@ def _numbers(value: Any) -> Iterator[int | float]:
 
 
 def _check_keys(record: dict) -> None:
-    assert set(record) - {"refused"} == TOP_KEYS
-    assert set(record.get("refused", {})) <= REFUSED_KEYS
+    assert set(record) == TOP_KEYS
     assert set(record["coverage"]) == COVERAGE_KEYS
     for item in record["fields"]:
         allowed = CHECKED_KEYS if item["status"] == "checked" else UNCHECKED_KEYS
