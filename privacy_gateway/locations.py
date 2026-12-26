@@ -48,28 +48,41 @@ def _in_cloud_folder(real: Path) -> bool:
         any(_CLOUD_NAME.fullmatch(part) for part in real.parts)
         or _CLOUD_MACOS.search(real.as_posix()) is not None
         or any(real.is_relative_to(root) for root in roots)
-        or any(os.path.lexists(top / name) for top in real.parents for name in _CLOUD_MARKERS)
+        or any(os.path.lexists(top / name) for top in (real, *real.parents) for name in _CLOUD_MARKERS)
     )
 
 
 def _on_local_disk(real: Path) -> bool:
     if sys.platform == "darwin":
-        # Python cannot read the file system type here; Finder mounts shares and disks in /Volumes
-        return real.parts[1:2] not in (("Volumes",), ("Network",), ("net",))
+        # Python cannot read the file system type here, so only the startup disk counts as local
+        startup = {os.stat(top).st_dev for top in ("/", "/System/Volumes/Data") if os.path.exists(top)}
+        return os.stat(_existing(real)).st_dev in startup
     if sys.platform.startswith("linux"):
-        mounts = Path("/proc/self/mountinfo").read_text(encoding="utf-8", errors="surrogateescape")
-        return _filesystem(real, mounts) in _LOCAL_FILESYSTEMS
-    return True
+        fd = os.open(_existing(real), os.O_PATH)
+        try:
+            info = Path(f"/proc/self/fdinfo/{fd}").read_text()
+        finally:
+            os.close(fd)
+        mount = re.search(r"^mnt_id:\s*(\d+)$", info, re.MULTILINE)
+        mounts = Path("/proc/self/mountinfo").read_bytes()
+        return mount is not None and _filesystem(mount[1], mounts) in _LOCAL_FILESYSTEMS
+    return sys.platform == "win32"
 
 
-def _filesystem(real: Path, mounts: str) -> str:
-    """Type of the file system that holds `real`: the deepest mount point, the last one mounted."""
-    parents = {str(folder) for folder in (real, *real.parents)}
-    longest, found = 0, ""
-    for line in mounts.splitlines():
-        point = line.split(" ", 5)[4]
-        if "\\" in point:  # spaces and the like are written as \040
-            point = re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), point)
-        if point in parents and len(point) >= longest:
-            longest, found = len(point), line.partition(" - ")[2].split(" ")[0]
-    return found
+def _existing(real: Path) -> Path:
+    """`real` or its nearest folder that exists; any other error than a missing file is raised."""
+    for path in (real, *real.parents):
+        try:
+            os.stat(path)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        return path
+    raise FileNotFoundError(errno.ENOENT, "no existing folder", str(real))
+
+
+def _filesystem(mount_id: str, mounts: bytes) -> str:
+    """Type of the mount with this id; the kernel names it, so hidden mounts cannot mislead."""
+    for line in mounts.split(b"\n"):
+        if line.split(b" ", 1)[0] == mount_id.encode():
+            return line.partition(b" - ")[2].split(b" ")[0].decode()
+    return ""

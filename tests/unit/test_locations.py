@@ -44,6 +44,12 @@ def test_a_renamed_sync_folder_is_known_by_its_marker(tmp_path: Path, marker: st
     assert _in_cloud_folder(tmp_path / "a" / "vault.key")
 
 
+@pytest.mark.parametrize("marker", [".dropbox.cache", ".stfolder"])
+def test_the_synced_folder_itself_is_refused(tmp_path: Path, marker: str) -> None:
+    (tmp_path / marker).mkdir()
+    assert _in_cloud_folder(tmp_path)
+
+
 def test_a_moved_onedrive_is_known_by_its_variable(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -52,47 +58,45 @@ def test_a_moved_onedrive_is_known_by_its_variable(
     assert not _in_cloud_folder(Path(os.path.realpath(tmp_path)) / "home" / "vault.key")
 
 
-MOUNTS = r"""22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
-30 22 0:40 / /home/x/share rw - cifs //server/share rw
-31 22 0:41 / /home/x/my\040nfs rw shared:2 master:1 - nfs4 server:/data rw
-32 22 0:42 / /mnt/ssh rw - fuse.sshfs host:/ rw
-33 22 0:43 / /mnt/twice rw - nfs server:/a rw
-34 22 0:44 / /mnt/twice rw - tmpfs tmpfs rw
+MOUNTS = b"""22 1 8:1 / / rw,relatime shared:1 - ext4 /dev/sda1 rw
+30 22 0:40 / /home/x/na\x0cs rw - cifs //server/share rw
+31 22 0:41 / /home/x/my\\040nfs rw shared:2 master:1 - nfs4 server:/data rw
 """
 
 
 @pytest.mark.parametrize(
-    ("path", "kind"),
-    [
-        ("/home/x/.config/vault.key", "ext4"),
-        ("/home/x/share/vault.key", "cifs"),
-        ("/home/x/shared/vault.key", "ext4"),
-        ("/home/x/my nfs/vault.key", "nfs4"),
-        ("/mnt/ssh/a/b", "fuse.sshfs"),
-        ("/mnt/twice/a", "tmpfs"),
-    ],
+    ("mount_id", "kind"), [("22", "ext4"), ("30", "cifs"), ("31", "nfs4"), ("2", ""), ("0", "")]
 )
-@pytest.mark.posix_only
-def test_the_deepest_and_last_mount_decides(path: str, kind: str) -> None:
-    assert _filesystem(Path(path), MOUNTS) == kind
+def test_the_mount_id_names_the_file_system(mount_id: str, kind: str) -> None:
+    assert _filesystem(mount_id, MOUNTS) == kind
 
 
+@pytest.mark.skipif(locations.sys.platform != "linux", reason="reads /proc")
+def test_linux_asks_the_kernel_for_the_mount(tmp_path: Path) -> None:
+    assert locations._on_local_disk(tmp_path / "missing" / "vault.key")
+    assert not locations._on_local_disk(Path("/proc/self/vault.key"))
+
+
+@pytest.mark.skipif(locations.sys.platform != "linux", reason="reads /proc")
 @pytest.mark.parametrize("kind", ["cifs", "nfs", "nfs4", "smb3", "fuse.sshfs", "fuse.rclone", "9p", ""])
 def test_a_network_or_unknown_file_system_is_refused(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kind: str
 ) -> None:
-    monkeypatch.setattr(locations.sys, "platform", "linux")
-    monkeypatch.setattr(locations.Path, "read_text", lambda *_, **__: "")
-    monkeypatch.setattr(locations, "_filesystem", lambda real, mounts: kind)
+    monkeypatch.setattr(locations, "_filesystem", lambda mount_id, mounts: kind)
     with pytest.raises(PermissionError, match="not on a local drive"):
         refuse_remote_location(tmp_path / "vault.key")
 
 
 @pytest.mark.posix_only
-def test_macos_volumes_are_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_macos_accepts_only_the_startup_disk(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(locations.sys, "platform", "darwin")
-    assert not locations._on_local_disk(Path("/Volumes/share/vault.key"))
-    assert locations._on_local_disk(Path("/Users/x/.config/vault.key"))
+    assert locations._on_local_disk(Path("/usr/missing/vault.key"))
+    assert not locations._on_local_disk(Path("/dev/missing/vault.key"))  # its own file system
+
+
+def test_an_unknown_system_is_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(locations.sys, "platform", "freebsd14")
+    assert not locations._on_local_disk(tmp_path)
 
 
 def _token(folder: Path) -> None:
