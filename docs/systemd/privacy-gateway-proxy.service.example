@@ -46,7 +46,8 @@ Environment=PGW_VAULT_KEY_FILE=%h/.config/privacy-gateway/vault.key
 Environment=PGW_AUDIT_LOG=%h/.local/state/privacy-gateway/audit.jsonl
 Environment=PGW_AUDIT_LOG_DIR=%h/.local/state/privacy-gateway/audit
 Environment=PYTHONDONTWRITEBYTECODE=1
-# Uncomment when the client logs in with OAuth instead of an API key:
+# Forwards the system prompt unchanged. Not needed for an OAuth login (README, OAuth / Claude
+# subscription):
 # Environment=PGW_PROXY_TRANSFORM_SYSTEM=0
 # The untransformed system prompt is still rescanned; by default a finding there (such as the
 # user name in a /home/<name>/ working directory) blocks the request with 422. Only

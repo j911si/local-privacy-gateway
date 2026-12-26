@@ -33,10 +33,8 @@ ASSUMPTIONS AND DEFAULTS (use these, do not ask):
 - Model default for the shell function: sonnet[1m]. The [1m] suffix is required, never drop it.
 - OS detection: `uname -s` -> "Darwin" means macOS (use launchd), "Linux" means Linux (use a
   systemd user unit). Anything else: skip the service step and report it.
-- Login type: if the environment variable ANTHROPIC_API_KEY is set and non-empty, the user has an
-  API key, so leave PGW_PROXY_TRANSFORM_SYSTEM unset (full protection). If it is empty or unset,
-  assume an OAuth/subscription login and set PGW_PROXY_TRANSFORM_SYSTEM=0, because Anthropic
-  answers OAuth requests with a modified system prompt with HTTP 429.
+- Login type: API key and OAuth/subscription login both work with the defaults. Do not set
+  PGW_PROXY_TRANSFORM_SYSTEM.
 - Do not modify any existing shell configuration except appending one clearly marked block to the
   user's shell rc file (~/.zshrc for zsh, ~/.bashrc for bash). Never edit or reorder existing lines.
 - If any step fails, stop, do not improvise a workaround, and report exactly what failed with the
@@ -105,8 +103,7 @@ STEPS:
 
 7. Install the background service.
    macOS: from the install directory run
-     `PGW_PROXY_TRANSFORM_SYSTEM=0 uv run pgw-proxy install-launchd`
-     (omit the PGW_PROXY_TRANSFORM_SYSTEM prefix if ANTHROPIC_API_KEY was set, see assumptions).
+     `uv run pgw-proxy install-launchd`
      Expected output: "installed /Users/<you>/Library/LaunchAgents/com.privacy-gateway.proxy.plist",
      a list of the PGW_* variables taken over, the log directory, and a line
      "export ANTHROPIC_BASE_URL=http://127.0.0.1:8787".
@@ -127,12 +124,11 @@ STEPS:
        Environment=PATH=<dirname of uv>:/usr/local/bin:/usr/bin:/bin
        Environment=PGW_PROXY_LISTEN=127.0.0.1:8787
        Environment=PGW_PROXY_UPSTREAM=https://api.anthropic.com
-       Environment=PGW_PROXY_TRANSFORM_SYSTEM=0
 
        [Install]
        WantedBy=default.target
 
-     Omit the PGW_PROXY_TRANSFORM_SYSTEM line if ANTHROPIC_API_KEY was set. Then run
+     Then run
      `systemctl --user daemon-reload` and `systemctl --user enable --now privacy-gateway.service`.
    If neither service manager is available, skip this step, and in the report tell the user to run
    `uv run pgw-proxy serve --listen 127.0.0.1:8787` in the foreground instead.
@@ -153,7 +149,7 @@ STEPS:
       Expected exactly: {"status":"ok"}
    b) `curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/v1/messages \
          -H 'content-type: application/json' -d 'not json'`
-      Expected: 422
+      Expected: 400
    c) `curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/v1/messages \
          -H 'Host: evil.example' -H 'content-type: application/json' -d '{}'`
       Expected: 403
@@ -177,7 +173,6 @@ STEPS:
 11. Final report. Print, in this order:
     - Installed version and commit hash (`git -C <install dir> rev-parse --short HEAD`).
     - The install directory, the config file, the vault database path and the vault key path.
-    - Whether PGW_PROXY_TRANSFORM_SYSTEM=0 was set, and the one-sentence reason.
     - The result of every smoke test with its actual status code.
     - How to use it: open a new shell and run `claude-private`.
     - Where the audit logs are: `~/.local/share/privacy-gateway/audit.jsonl` (events, watch it with
@@ -212,11 +207,11 @@ STEPS:
    reads the key.
 7. **Service** — `pgw-proxy install-launchd` on macOS (plist
    `~/Library/LaunchAgents/com.privacy-gateway.proxy.plist`, `RunAtLoad` and `KeepAlive`, logs in
-   `~/Library/Logs/privacy-gateway/`), or a systemd user unit on Linux. Sets
-   `PGW_PROXY_TRANSFORM_SYSTEM=0` only when no `ANTHROPIC_API_KEY` is present, because an OAuth
-   login answers a modified system prompt with HTTP 429.
+   `~/Library/Logs/privacy-gateway/`), or a systemd user unit on Linux. API key and
+   OAuth/subscription logins both work with the defaults, so it does not set
+   `PGW_PROXY_TRANSFORM_SYSTEM`.
 8. **Verify** — `pgw-proxy status` plus three local calls: `/health` must return
-   `{"status":"ok"}`, a `POST /v1/messages` with a non-JSON body must return **422**, and the same
+   `{"status":"ok"}`, a `POST /v1/messages` with a non-JSON body must return **400**, and the same
    call with `Host: evil.example` must return **403**. None of them reach Anthropic.
 9. **Shell function** — appends a `claude-private` function between
    `# >>> local-privacy-gateway >>>` markers, so it can be found and removed again. Nothing else in
@@ -283,7 +278,7 @@ rm -rf ~/.local/share/privacy-gateway ~/.local/state/privacy-gateway ~/.config/p
 Use this on the machine that should run the proxy for several others, for example a home server
 or a VPS that is part of your Tailscale network. It installs the proxy as a systemd user unit that
 listens only on the host's Tailscale address, never on `0.0.0.0`, and creates the auth token the
-proxy requires on such an address. Fill in `LOGIN_TYPE` first.
+proxy requires on such an address.
 Background and limits: README section
 [Sharing one proxy across machines](../README.md#sharing-one-proxy-across-machines).
 
@@ -293,19 +288,14 @@ a shared proxy on this host. Other machines on the same Tailscale network will s
 API traffic through it. Complete the installation autonomously: do not ask me any questions, use the
 defaults below, and report at the end.
 
-VALUE TO FILL IN BEFORE YOU PASTE THIS PROMPT:
-- LOGIN_TYPE: write api-key if the clients log in with an API key, or oauth if they use a Claude
-  subscription login. Replace this line with, for example, "LOGIN_TYPE = oauth".
-
 ASSUMPTIONS AND DEFAULTS (use these, do not ask):
 - Install directory: $PGW_HOME if set, otherwise ~/local-privacy-gateway. Port: 8787.
 - Listen address: the Tailscale IPv4 address of this host, from `tailscale ip -4`. Never 0.0.0.0,
   never 127.0.0.1 (the clients could not reach it), never a public address.
 - Only Linux with a systemd user manager is supported by this prompt. Anything else: stop and
   report.
-- If LOGIN_TYPE was not filled in, use oauth.
-- LOGIN_TYPE = oauth means PGW_PROXY_TRANSFORM_SYSTEM=0, because Anthropic answers OAuth requests
-  with a modified system prompt with HTTP 429. LOGIN_TYPE = api-key means leave it unset.
+- Login type: API key and OAuth/subscription login both work with the defaults. Do not set
+  PGW_PROXY_TRANSFORM_SYSTEM.
 - Config directory ~/.config/privacy-gateway, vault data ~/.local/state/privacy-gateway, request
   log ~/.local/state/privacy-gateway/audit.
 - Auth token file: ~/.config/privacy-gateway/proxy-auth-token, mode 600. The proxy refuses to
@@ -369,7 +359,6 @@ STEPS:
      install directory's .venv and the real path of the tailscale binary (`command -v tailscale`).
      Keep every `$$` and `%h` exactly as written: systemd expands them, the shell does not.
    - Uncomment `Environment=PGW_PROXY_AUTH_TOKEN_FILE=%h/.config/privacy-gateway/proxy-auth-token`.
-   - If LOGIN_TYPE = oauth, uncomment `Environment=PGW_PROXY_TRANSFORM_SYSTEM=0`.
    - Run `systemctl --user daemon-reload` and
      `systemctl --user enable --now privacy-gateway-proxy.service`.
 
@@ -395,7 +384,6 @@ STEPS:
 11. Report, in this order:
     - Version and commit (`git -C <install dir> rev-parse --short HEAD`).
     - The Tailscale address and, if `tailscale status` shows one, the MagicDNS name of this host.
-    - Whether PGW_PROXY_TRANSFORM_SYSTEM=0 was set and why.
     - The result of every smoke test with the actual status code.
     - The line each client needs: `export ANTHROPIC_BASE_URL=http://<address or name>:8787` and
       `claude --model "sonnet[1m]"` (the [1m] suffix is required).

@@ -985,7 +985,9 @@ and knows or guesses a session key can have that session's tokens restored. On a
 machine bound to loopback that is acceptable; on a shared machine, set `PGW_PROXY_AUTH_TOKEN_FILE`.
 On any other address (`0.0.0.0`, `[::]`, a LAN or VPN address) the proxy refuses to start without
 a token. The check covers every route except `GET /health`, which answers `{"status":"ok"}` and
-nothing else. `PGW_PROXY_ALLOW_UNAUTHENTICATED=1` overrides the refusal; that setup is unsafe and
+nothing else. Claude Code also sends `HEAD /api/hello` without the `x-pgw-auth` header, so with a
+token set that request gets 401 and nothing goes upstream. In a test on 2026-11-28 the session
+went on normally after it. `PGW_PROXY_ALLOW_UNAUTHENTICATED=1` overrides the refusal; that setup is unsafe and
 the startup log says so.
 
 Besides loopback the proxy binds only to explicit private addresses (RFC 1918, `100.64.0.0/10`,
@@ -1742,7 +1744,7 @@ STEPS:
       Expected exactly: {"status":"ok"}
    b) `curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/v1/messages \
          -H 'content-type: application/json' -d 'not json'`
-      Expected: 422
+      Expected: 400
    c) `curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/v1/messages \
          -H 'Host: evil.example' -H 'content-type: application/json' -d '{}'`
       Expected: 403

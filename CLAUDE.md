@@ -22,7 +22,7 @@ uv run pgw vault list
 ```bash
 uv sync --group proxy                                # starlette, uvicorn, httpx
 uv run pgw-proxy serve --listen 127.0.0.1:8787       # local Anthropic API proxy
-PGW_PROXY_TRANSFORM_SYSTEM=0 uv run pgw-proxy install-launchd   # PGW_* + PATH go into the plist
+uv run pgw-proxy install-launchd                     # PGW_* + PATH go into the plist
 uv run pgw-proxy status
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8787      # point Claude Code at the proxy
 claude --model "sonnet[1m]"                          # else Claude Code assumes a 200k window
@@ -113,8 +113,8 @@ Other env vars: `PGW_RESTORE_MODE`, `PGW_CONFIG`, `PGW_PROXY_LISTEN`, `PGW_PROXY
   docstrings one line.
 - Values never appear in findings, reports, audit events or exception messages — only class names,
   spans and counts.
-- Commit per task with a conventional message; end the body with
-  `Co-Authored-By: Claude Fable 5.2 <noreply@anthropic.com>`.
+- Commit per task with a conventional message; end the body with a `Co-Authored-By:` line that
+  names the Claude model actually used for the change.
 
 ## Documentation
 
