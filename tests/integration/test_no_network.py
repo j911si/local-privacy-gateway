@@ -113,7 +113,7 @@ CTYPES_ATTRIBUTES = frozenset(
         "kernel32.GetDriveTypeW", "buffer.value",
         "errno.EACCES", "os.name", "os.path", "os.path.islink", "re.compile",
         "tempfile.NamedTemporaryFile", "probe.fileno", "probe.name", "handle.fileno",
-        "folder.mkdir", "log.exists", "log.open",
+        "folder.mkdir", "os.path.lexists", "log.open",
         "_ALLOWED.findall", "_LOCAL_PATH.fullmatch", "local.group", "_SDDL.fullmatch", "match.group", "user.endswith",
     }
 )  # fmt: skip

@@ -57,11 +57,11 @@ def refuse_open_folder(folder: Path, *logs: Path) -> None:
     """
     if os.name != "nt":
         return
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=folder, prefix=".pgw-acl-") as probe:
         refuse_if_open(probe.fileno(), Path(probe.name))
     for log in logs:
-        if log.exists():
+        if os.path.lexists(log):  # a dangling link must fail here, not at the first write
             with log.open("rb") as handle:
                 refuse_if_open(handle.fileno(), log)
 
@@ -69,12 +69,16 @@ def refuse_open_folder(folder: Path, *logs: Path) -> None:
 # ctypes is imported inside the functions, so no other module can pick it up from this one
 
 
+def _unreadable(error: int) -> None:
+    # never OSError(error): Python turns code 2 into FileNotFoundError, which callers may skip
+    raise PermissionError(errno.EACCES, f"cannot read the file permissions (Windows error {error})")
+
+
 def _checked(succeeded: int) -> None:
     import ctypes
 
     if not succeeded:
-        error = ctypes.get_last_error()  # type: ignore[attr-defined]
-        raise OSError(error, "cannot read the file permissions")
+        _unreadable(ctypes.get_last_error())  # type: ignore[attr-defined]
 
 
 def _final_path(descriptor: int) -> str:
@@ -110,7 +114,7 @@ def _file_sddl(descriptor: int) -> str:
         handle, _SE_FILE_OBJECT, _OWNER_AND_DACL, None, None, None, None, ctypes.byref(security)
     )
     if status:
-        raise OSError(status, "cannot read the file permissions")
+        _unreadable(status)
     try:
         _checked(
             advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
