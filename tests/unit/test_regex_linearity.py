@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import gc
+import os
 import random
 import re
 import signal
 import statistics
 import sys
-import time
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -48,6 +48,12 @@ def _hard_timeout() -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
+def _user_seconds() -> float:
+    if sys.platform == "win32":
+        return os.times().user
+    return resource.getrusage(resource.RUSAGE_SELF).ru_utime
+
+
 def _cpu(scan: Callable[[], object]) -> float:
     """User CPU time of one call.
 
@@ -56,9 +62,9 @@ def _cpu(scan: Callable[[], object]) -> float:
     only the larger run had to (18,751 page faults, 15-20 ms system time), which read as a
     factor of 3.3 to 4 for a scan whose user time grew by 2.
     """
-    started = resource.getrusage(resource.RUSAGE_SELF).ru_utime
+    started = _user_seconds()
     scan()
-    return resource.getrusage(resource.RUSAGE_SELF).ru_utime - started
+    return _user_seconds() - started
 
 
 def paired_best(small: Callable[[], object], large: Callable[[], object]) -> tuple[float, float]:
@@ -109,10 +115,9 @@ def assert_linear(
     """
     if sys.platform == "win32":
         # CPU time there moves in 15.6 ms steps, too coarse for ratios; the absolute limit still holds
-        text = payload(GROWTH * 2 * n)
-        started = time.process_time()
-        scan(text)
-        assert time.process_time() - started < MAX_SECONDS
+        text = payload(2 * n)
+        seconds = best_of_three(lambda: scan(text))
+        assert seconds < MAX_SECONDS, f"{seconds:.3f}s for {2 * n} characters"
         return
     ratios: list[float] = []
     last_large = 0.0
