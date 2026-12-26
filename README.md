@@ -710,18 +710,25 @@ already started; it belongs in the service environment (see above).
 Transformed on `POST /v1/messages` and `POST /v1/messages/count_tokens`:
 
 - **Request:** `system` (string, or the `text` of `type: "text"` blocks), `messages[].content`
-  (string or `text` blocks), `tool_result` content (string or `text` blocks), every string leaf
-  inside `tool_use.input`, and `source.data` of a `document` block whose `source.type` is `text`.
+  (string or `text` blocks), every string leaf inside `tool_use.input`, `source.data` of a
+  `document` block whose `source.type` is `text`, and `tool_result` content, where the same block
+  types are handled the same way at any depth.
 - **Response:** `content[].text`. Placeholders inside `tool_use.input` are restored only where
   the [tool restore policy](#tool-calls-restore-policy) allows it; by default nowhere.
 
-Never touched, forwarded unchanged and **not scanned**:
+Never changed. The rescan reads their text and blocks the request on a
+[blocking class](#unchecked-fields-blocking-classes); values of any other class in them go out in
+**clear text** and are only reported in the request log:
 
 - `thinking` and `redacted_thinking` blocks and their `signature` — Anthropic signs them, so a
   single changed byte invalidates the turn.
-- `image` blocks, and `document` blocks with a base64 or PDF source.
-- Server-side and MCP tool blocks: `server_tool_use`, `mcp_tool_use`, `search_result`.
-- `tools` definitions, `metadata`, `model`, and all headers.
+- Server-side and MCP tool blocks (`server_tool_use`, `mcp_tool_use` and their results),
+  `search_result`, `document` blocks with a `content`, `url` or `file` source, and the `title`,
+  `context` and `citations` of a block.
+- `tools` definitions, `metadata` and `model`.
+
+Never changed and **not readable for the rescan**: `image` blocks and `document` blocks with a
+base64 source, whatever their media type. Any value inside them goes out.
 
 A user name inside a home-directory path is personal data too. `/Users/<name>/`, `/home/<name>/`
 and `C:\Users\<name>\` give a `PERSON_USERNAME` finding for the `<name>` part, so the path comes

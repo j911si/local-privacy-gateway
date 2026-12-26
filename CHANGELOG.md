@@ -28,6 +28,11 @@ Planned as 0.2.1.
 - A `document` block with a text source inside a `tool_result` is now pseudonymized like one at
   message level. Before, it went out as an unchecked field: values of a blocking class led to 422,
   all other personal data in it went out in clear text. Binary documents and images are unchanged.
+- `tool_result` and `tool_use` blocks nested inside a `tool_result` are now pseudonymized like those
+  at message level. Before, blocking classes in them led to 422 and other classes went out in clear
+  text.
+- README, What is transformed: the list of unchanged fields said they are not scanned. They are read
+  by the rescan; only images and base64 documents are not.
 - A digit run made only of zeros no longer counts as a valid card number. Zod writes the nil UUID
   `00000000-0000-0000-0000-000000000000` into the `pattern` of `format: uuid` schemas, the zeros
   passed the Luhn check, and with `PGW_PROXY_UNCHECKED_FIELDS=block` every request carrying such a
