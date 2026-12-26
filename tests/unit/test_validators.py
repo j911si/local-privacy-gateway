@@ -55,7 +55,9 @@ def test_luhn_accepts_a_valid_card_with_separators(value: str) -> None:
     assert luhn_valid(value) is True
 
 
-@pytest.mark.parametrize("value", ["4111111111111112", "abcd", ""])
+@pytest.mark.parametrize(
+    "value", ["4111111111111112", "abcd", "", "0000000000000000", "0000-0000-0000-0000"]
+)
 def test_luhn_rejects_invalid_input(value: str) -> None:
     assert luhn_valid(value) is False
 

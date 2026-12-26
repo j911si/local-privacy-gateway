@@ -140,7 +140,8 @@ DE_SSN_WEIGHTS = (2, 1, 2, 5, 7, 1, 2, 1, 2, 1, 2, 1)
 def luhn_valid(s: str) -> bool:
     """Luhn check digit; spaces and dashes are ignored."""
     digits = s.replace(" ", "").replace("-", "")
-    if not digits.isdigit() or len(digits) < 2:
+    # all zeros passes the sum but is no card; it is the nil UUID in schema patterns
+    if not digits.isdigit() or len(digits) < 2 or not digits.strip("0"):
         return False
     total = 0
     for index, char in enumerate(reversed(digits)):
