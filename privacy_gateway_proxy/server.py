@@ -44,6 +44,7 @@ AUTH_HEADER = "x-pgw-auth"
 MAX_BODY_BYTES = ProxySettings.max_body_bytes
 RETRY_AFTER_S = "10"
 CLIENT_CLOSED = 499
+REFUSAL_WINDOW_S = 60.0
 PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
 REQUEST_DROP_HEADERS = {
     "host",
@@ -109,6 +110,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     sessions: OrderedDict[str, Any] = OrderedDict()
     slots = asyncio.Semaphore(settings.max_concurrent)
     trail = RequestAuditLog(audit_dir_for(settings))
+    refusals = RefusalThrottle()
     tool_trail = RequestAuditLog(audit_dir_for(settings), prefix=tool_policy.AUDIT_PREFIX)
     tool_policy.check_settings(
         settings.tool_restore_rules, settings.tool_restore_on_deny, _known_classes(gateway)
@@ -119,7 +121,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
 
     async def proxy(request: Request) -> Response:
         return await _dispatch(
-            request, settings, gateway, upstream, sessions, trail, tool_trail, slots
+            request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals
         )
 
     app = Starlette(
@@ -133,8 +135,33 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     app.state.client = upstream
     app.state.sessions = sessions
     app.state.trail = trail
+    app.state.refusals = refusals
     _redact_access_log()
     return app
+
+
+class RefusalThrottle:
+    """At most one audit line per key and `window_s`; the refusals in between are only counted.
+
+    shortcut: the count after the last line of a flood shows only with the next refusal of the
+    same key and is lost on restart; flush it on a timer if that ever matters.
+    """
+
+    def __init__(self, window_s: float = REFUSAL_WINDOW_S) -> None:
+        self.window_s = window_s
+        self.clock: Callable[[], float] = time.monotonic
+        self._last: dict[tuple[str, str], float] = {}
+        self._suppressed: dict[tuple[str, str], int] = {}
+
+    def admit(self, key: tuple[str, str]) -> int | None:
+        """The count of refusals skipped since the last line, or None when this one is skipped."""
+        now = self.clock()
+        last = self._last.get(key)
+        if last is not None and now - last < self.window_s:
+            self._suppressed[key] = self._suppressed.get(key, 0) + 1
+            return None
+        self._last[key] = now
+        return self._suppressed.pop(key, 0)
 
 
 class _QueryRedactingFilter(logging.Filter):
@@ -177,13 +204,21 @@ async def _dispatch(
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
     slots: asyncio.Semaphore,
+    refusals: RefusalThrottle,
 ) -> Response:
     """Auth, size limit and admission; the request holds a slot until its upstream call starts."""
-    if is_loopback(settings.listen_host) and not _host_allowed(request.headers.get("host", "")):
-        return _error("privacy_gateway_forbidden", "host header is not loopback", 403)
-    if not _authorized(request, settings):
-        return _error("privacy_gateway_unauthorized", "missing or wrong auth token", 401)
     logged = _normal_path(request) or "-"
+    if is_loopback(settings.listen_host) and not _host_allowed(request.headers.get("host", "")):
+        return _denied(
+            gateway, request, settings, trail, refusals, logged, "host_refused",
+            "privacy_gateway_forbidden", "host header is not loopback", 403,
+        )
+    if not _authorized(request, settings):
+        reason = "auth_invalid" if request.headers.get(AUTH_HEADER) else "auth_missing"
+        return _denied(
+            gateway, request, settings, trail, refusals, logged, reason,
+            "privacy_gateway_unauthorized", "missing or wrong auth token", 401,
+        )
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > settings.max_body_bytes:
         return _too_large(gateway, request, settings, trail, logged)
@@ -857,13 +892,37 @@ def _rejected(
     message: str,
     status: int = 422,
     kind: str = "privacy_gateway_rejected",
+    refused: dict[str, object] | None = None,
 ) -> Response:
     """Refuse a request the proxy must not forward, without an upstream call."""
     path = short_path(path)
     started = time.perf_counter()
     _audit(gateway, "-", path, 0, None, "rejected", False, started, settings.transform_system)
-    _record(trail, "-", path, False, started, "error", "ok", [], None)
+    _record(trail, "-", path, False, started, "error", "ok", [], None, refused=refused)
     return _error(kind, message, status)
+
+
+def _denied(
+    gateway: Any,
+    request: Request,
+    settings: ProxySettings,
+    trail: RequestAuditLog,
+    refusals: RefusalThrottle,
+    path: str,
+    reason: str,
+    kind: str,
+    message: str,
+    status: int,
+) -> Response:
+    """A 401/403 before the body is read; logs only a fixed reason, never a header value."""
+    group = path if path in TRANSFORMED_PATHS else "other"
+    suppressed = refusals.admit((reason, group))
+    if suppressed is None:
+        return _error(kind, message, status)
+    _warn_refused(status, path)
+    refused = {"status": status, "reason": reason, "method": request.method,
+               "suppressed": suppressed}
+    return _rejected(gateway, request, settings, trail, path, message, status, kind, refused)
 
 
 def _refused(
@@ -970,6 +1029,7 @@ def _record(
     payload: bytes | None = None,
     rescan: audit_trail.Rescan | None = None,
     upstream_status: int | None = None,
+    refused: dict[str, object] | None = None,
 ) -> str:
     fields = audit_trail.entry(
         session_key=session_key,
@@ -987,6 +1047,7 @@ def _record(
         failed_index=recorder.failed_index if recorder is not None else None,
         failed_leaks=recorder.failed_leaks if recorder is not None else None,
         upstream_status=upstream_status,
+        refused=refused,
     )
     trail.write("proxy_request", fields)
     return str(fields["request_id"])

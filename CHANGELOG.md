@@ -19,6 +19,10 @@ Planned as 0.2.1.
   answers before any upstream call: 408 for a stalled body, 499 when the client has gone, 503
   `privacy_gateway_busy` with `Retry-After`. Detection still runs on the event loop, so one large
   request still delays every other request, `/health` included.
+- 401 and 403 answers now write a `proxy_request` line with `verdict: error` and a new `refused`
+  object (`status`, `reason` `auth_missing`/`auth_invalid`/`host_refused`, `method`,
+  `suppressed`), so refused requests are visible in the request log. At most one line per reason,
+  path group and minute, the rest is counted. No token, host or header value is logged.
 
 ### Fixed
 - A `document` block with a text source inside a `tool_result` is now pseudonymized like one at
