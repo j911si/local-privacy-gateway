@@ -21,7 +21,12 @@ The version numbers after 0.2.1 are planning targets, not commitments.
 
 ### 0.2.2: open points from 0.2.1
 
-What 0.2.1 contains is in the [changelog](CHANGELOG.md). Under consideration for 0.2.2:
+What 0.2.1 contains is in the [changelog](CHANGELOG.md). Planned for 0.2.2:
+
+- PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
+  closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.
+
+Under consideration for 0.2.2:
 
 - Tool descriptions: e-mail addresses and tax IDs in them refuse the whole request with 422. Whether
   descriptions may be pseudonymized is not decided.
@@ -36,8 +41,6 @@ What 0.2.1 contains is in the [changelog](CHANGELOG.md). Under consideration for
 
 No version assigned yet.
 
-- PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
-  closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.
 - German legal identifiers (court file numbers, tax numbers, commercial and land register),
   announced by a contributor in issue #1 as a separate PR with synthetic test data.
 - Known gaps inside the covered formats listed in [docs/COVERAGE.md](docs/COVERAGE.md#6-unsupported).

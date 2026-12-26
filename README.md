@@ -23,8 +23,9 @@ between Claude Code (or any Anthropic SDK client) and `api.anthropic.com`.
 - **Traceable.** Each proxy request leaves a log line with classes and counts, never values.
 
 The gateway finds what its rules describe. It does not find names in lower case, unusual formats or
-free prose about a person, and images and PDFs pass unchanged. This is pseudonymization, not anonymization, and using it does not make a workflow
-compliant with GDPR or any other law. Read the [known limits](#known-limits) first.
+free prose about a person, and images and PDFs pass unchanged. This is pseudonymization, not
+anonymization, and using it does not make a workflow compliant with GDPR or any other law. Read the
+[known limits](#known-limits) first.
 
 | | |
 |---|---|
