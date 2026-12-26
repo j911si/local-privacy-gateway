@@ -105,3 +105,15 @@ def test_broad_token_file_is_refused(outside_profile: Path) -> None:
         pytest.skip("system drive ACL is not broad here, nothing to refuse")
     with pytest.raises(ConfigError):
         _read_token_file(token)
+
+
+@windows_only
+def test_unreadable_acl_leaves_no_key_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def fail(path: Path) -> bool:
+        raise OSError(5, "cannot read the file permissions", str(path))
+
+    monkeypatch.setattr("privacy_gateway.vault.open_to_others", fail)
+    key = tmp_path / "vault.key"
+    with pytest.raises(OSError):
+        load_or_create_key(key)
+    assert not key.exists()

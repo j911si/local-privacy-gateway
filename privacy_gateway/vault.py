@@ -123,11 +123,16 @@ def load_or_create_key(path: Path) -> bytes:
     key = secrets.token_bytes(KEY_SIZE)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
     try:
-        broad = os.name == "nt" and open_to_others(path)
-        if not broad:
-            os.write(descriptor, key)
-    finally:
-        os.close(descriptor)
+        try:
+            broad = os.name == "nt" and open_to_others(path)
+            if not broad:
+                os.write(descriptor, key)
+        finally:
+            os.close(descriptor)
+    except OSError:
+        # no empty key file may stay behind, it would block every later start
+        path.unlink(missing_ok=True)
+        raise
     if broad:
         path.unlink()
         raise VaultError(f"other users can read files here, keep the key in your profile: {path}")
