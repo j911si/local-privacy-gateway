@@ -8,6 +8,7 @@ import re
 import signal
 import statistics
 import sys
+import time
 from collections.abc import Callable, Iterator
 
 import pytest
@@ -109,7 +110,9 @@ def assert_linear(
     if sys.platform == "win32":
         # CPU time there moves in 15.6 ms steps, too coarse for ratios; the absolute limit still holds
         text = payload(GROWTH * 2 * n)
-        assert _cpu(lambda: scan(text)) < MAX_SECONDS
+        started = time.process_time()
+        scan(text)
+        assert time.process_time() - started < MAX_SECONDS
         return
     ratios: list[float] = []
     last_large = 0.0

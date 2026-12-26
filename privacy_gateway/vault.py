@@ -147,6 +147,9 @@ class Vault:
         db_path = Path(db_path)
         _ensure_private_parent(db_path)
         self._db_path = db_path
+        if os.name == "nt":  # check before SQLite writes anything
+            db_path.touch()
+            _restrict(db_path)
         self._conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1000)
         self._conn.execute("PRAGMA journal_mode=WAL")
         # ponytail: WAL with NORMAL fsyncs at checkpoints, not per commit; purge checkpoints.

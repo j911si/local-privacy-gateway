@@ -65,6 +65,11 @@ def icacls(path: Path, *arguments: str) -> None:
     assert run.returncode == 0, run.stdout + run.stderr
 
 
+def _vault_key(folder: Path) -> Path:
+    """Outside `folder`, so the key stays private and the database alone decides."""
+    return folder.parent / f"{folder.name}.key"
+
+
 @pytest.fixture
 def folder() -> Iterator[Path]:
     """A plain folder in the profile; tmp_path is no proof, Python gives its 0700 an own ACL."""
@@ -72,6 +77,7 @@ def folder() -> Iterator[Path]:
     root.mkdir()
     yield root
     shutil.rmtree(root)
+    _vault_key(root).unlink(missing_ok=True)
 
 
 def _key(folder: Path) -> Path:
@@ -102,8 +108,7 @@ def _request_audit(folder: Path) -> Path:
 
 
 def _vault(folder: Path) -> Path:
-    # the key stays private, so the database alone decides
-    with Vault(folder / "vault.db", folder.parent / f"{folder.name}.key"):
+    with Vault(folder / "vault.db", _vault_key(folder)):
         pass
     return folder / "vault.db"
 
@@ -119,14 +124,6 @@ def _dump(folder: Path) -> Path:
 WRITERS = [_key, _token, _cli_output, _audit, _request_audit, _vault, _dump]
 
 
-@pytest.fixture(autouse=True)
-def _remove_the_vault_key(request: pytest.FixtureRequest) -> Iterator[None]:
-    yield
-    if "folder" in request.fixturenames:
-        root = request.getfixturevalue("folder")
-        (root.parent / f"{root.name}.key").unlink(missing_ok=True)
-
-
 @windows_only
 @pytest.mark.parametrize("use", WRITERS)
 def test_a_folder_in_the_profile_works(folder: Path, use: Callable[[Path], Path]) -> None:
@@ -140,7 +137,7 @@ def test_a_folder_open_to_others_is_refused(folder: Path, use: Callable[[Path], 
     with pytest.raises((PermissionError, ConfigError)):
         use(folder)
     assert not (folder / "vault.key").exists()
-    left = [path for path in folder.iterdir() if path.name not in {"token", "vault.db"}]
+    left = [path for path in folder.iterdir() if path.name != "token"]
     assert all(path.stat().st_size == 0 for path in left)
 
 
