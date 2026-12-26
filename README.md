@@ -18,7 +18,7 @@ Tested on macOS, Linux and Windows 11 (see [Windows](#windows) for the differenc
 and the `pgw` CLI are plain Python. The bundled service
 installer is launchd-only; a systemd user unit for Linux is documented below, with a Tailscale variant that binds to a private-network address so several machines can share one proxy. Every
 request to `/v1/messages` also writes an audit entry without any values (repeated 401 and 403
-answers are summed up once a minute). Per field it says what was replaced
+answers write at most one line per minute and reason). Per field it says what was replaced
 and what was forwarded unchecked, and it records whether a final rescan of the outgoing body found
 anything.
 
@@ -730,8 +730,8 @@ Never changed. The rescan reads their text and blocks the request on a
   `context` and `citations` of a block.
 - `tools` definitions, `metadata` and `model`.
 
-Never changed and **not readable for the rescan**: the `data` of a well-formed base64 source in an
-`image` or `document` block, `text/plain` included. Any value inside it goes out.
+Never changed and **not readable for the rescan**: base64 data in an `image` or `document` block. It
+is never decoded, `text/plain` included, so any value inside it goes out.
 
 A user name inside a home-directory path is personal data too. `/Users/<name>/`, `/home/<name>/`
 and `C:\Users\<name>\` give a `PERSON_USERNAME` finding for the `<name>` part, so the path comes
