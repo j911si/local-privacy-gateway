@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .model import SessionInfo, VaultEntry, VaultError
 from .tokens import NUMBERED_TOKEN
-from .windows_acl import refuse_if_open
+from .windows_acl import refuse_if_open, refuse_open_folder
 
 KEY_SIZE = 32
 NONCE_SIZE = 12
@@ -133,7 +133,7 @@ def load_or_create_key(path: Path) -> bytes:
         with os.fdopen(descriptor, "wb") as handle:
             refuse_if_open(descriptor, path)
             handle.write(key)
-    except OSError:
+    except BaseException:
         # no empty key file may stay behind, it would block every later start
         path.unlink(missing_ok=True)
         raise
@@ -149,7 +149,8 @@ class Vault:
         db_path = Path(db_path)
         _ensure_private_parent(db_path)
         self._db_path = db_path
-        if os.name == "nt":  # check before SQLite writes anything
+        if os.name == "nt":  # check before SQLite writes anything, its side files included
+            refuse_open_folder(db_path.parent)
             db_path.touch()
             _restrict(db_path)
         self._conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1000)

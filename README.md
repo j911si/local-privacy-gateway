@@ -288,7 +288,8 @@ What protects the key differs from macOS and Linux:
   account, `SYSTEM` or the local Administrators group. Any other account, an unknown kind of entry
   or an ACL that cannot be read means the file is refused. This covers the vault, its key, the
   `PGW_PROXY_AUTH_TOKEN_FILE`, the audit logs, debug dumps and files written with `--out` or
-  `--session-file`; nothing is written into a refused file.
+  `--session-file`; nothing is written into a refused file. The proxy checks its log folders and
+  the vault folder before it uses them, and does not start when a log folder is open to others.
 - **The profile ACLs protect it.** By default only the user, `SYSTEM` and the local
   Administrators group can open files below `%USERPROFILE%`, and new files inherit that. Keep the
   vault, the key and the token file inside the profile: a key moved elsewhere (another drive, a

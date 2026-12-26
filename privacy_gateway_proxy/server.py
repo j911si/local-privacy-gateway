@@ -13,6 +13,7 @@ import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qsl, unquote
 
@@ -24,7 +25,7 @@ from starlette.routing import Route
 
 from privacy_gateway.audit import RequestAuditLog
 from privacy_gateway.model import LeakageError
-from privacy_gateway.windows_acl import refuse_if_open
+from privacy_gateway.windows_acl import refuse_if_open, refuse_open_folder
 from privacy_gateway_proxy import audit_trail, tool_policy
 from privacy_gateway_proxy.session_key import is_valid_key, session_key_for
 from privacy_gateway_proxy.settings import (
@@ -110,6 +111,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
     sessions: OrderedDict[str, Any] = OrderedDict()
     slots = asyncio.Semaphore(settings.max_concurrent)
+    _refuse_open_folders(settings, gateway)
     trail = RequestAuditLog(audit_dir_for(settings))
     refusals = RefusalThrottle()
     tool_trail = RequestAuditLog(audit_dir_for(settings), prefix=tool_policy.AUDIT_PREFIX)
@@ -163,6 +165,16 @@ class RefusalThrottle:
             return None
         self._last[key] = now
         return self._suppressed.pop(key, 0)
+
+
+def _refuse_open_folders(settings: ProxySettings, gateway: Any) -> None:
+    """Windows: stop the start, a log refused at its first write is refused after the request."""
+    audit = getattr(getattr(gateway, "config", None), "audit", None)
+    core_log = getattr(audit, "path", None)
+    folders = [audit_dir_for(settings), core_log and Path(core_log).parent, settings.debug_dir]
+    for folder in folders:
+        if folder is not None:
+            refuse_open_folder(Path(folder))
 
 
 class _QueryRedactingFilter(logging.Filter):

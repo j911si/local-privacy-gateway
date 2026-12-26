@@ -98,6 +98,7 @@ CTYPES_MODULE = PACKAGE_ROOT / "windows_acl.py"
 CTYPES_DLLS = frozenset({"advapi32", "kernel32"})
 CTYPES_IMPORTS = {
     "import ctypes", "import errno", "import os", "import re", "import msvcrt",
+    "import tempfile",
     "from pathlib import Path", "from __future__ import annotations",
 }
 CTYPES_ATTRIBUTES = frozenset(
@@ -110,6 +111,8 @@ CTYPES_ATTRIBUTES = frozenset(
         "advapi32.GetTokenInformation", "advapi32.OpenProcessToken",
         "kernel32.CloseHandle", "kernel32.LocalFree",
         "errno.EACCES", "os.name", "os.path", "os.path.islink", "re.compile",
+        "tempfile.NamedTemporaryFile", "probe.fileno", "probe.name", "handle.fileno",
+        "folder.mkdir", "folder.glob", "log.open",
         "_ALLOWED.findall", "_SDDL.fullmatch", "match.group", "user.endswith",
     }
 )  # fmt: skip
@@ -164,7 +167,7 @@ def borrows_ctypes(source: str) -> bool:
             names = {alias.name for alias in node.names}
             if names & {"ctypes", "msvcrt", "windows_acl"}:
                 return True
-            if (node.module or "").endswith("windows_acl") and names != {"refuse_if_open"}:
+            if (node.module or "").endswith("windows_acl") and not names <= {"refuse_if_open", "refuse_open_folder"}:
                 return True
     return False
 

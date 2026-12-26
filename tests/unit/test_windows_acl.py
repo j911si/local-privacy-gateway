@@ -141,6 +141,53 @@ def test_a_folder_open_to_others_is_refused(folder: Path, use: Callable[[Path], 
     assert all(path.stat().st_size == 0 for path in left)
 
 
+def test_the_proxy_checks_every_log_folder_at_the_start(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    pytest.importorskip("httpx")
+    from privacy_gateway import Gateway
+    from privacy_gateway_proxy import server
+
+    checked: list[Path] = []
+    monkeypatch.setattr(server, "refuse_open_folder", checked.append)
+    settings = ProxySettings(audit_dir=tmp_path / "requests", debug_dir=tmp_path / "dumps")
+    with Gateway() as gateway:
+        server.create_app(settings, gateway)
+        core = Path(gateway.config.audit.path).parent
+    assert checked == [tmp_path / "requests", core, tmp_path / "dumps"]
+
+
+@windows_only
+def test_the_proxy_does_not_start_with_an_open_log_folder(folder: Path) -> None:
+    from privacy_gateway import Gateway
+    from privacy_gateway_proxy import server
+
+    settings = ProxySettings(audit_dir=folder)
+    with Gateway() as gateway:
+        server.create_app(settings, gateway)
+        log = _request_audit(folder)
+        icacls(log, "/grant", "*S-1-5-11:R")
+        with pytest.raises(PermissionError):
+            server.create_app(settings, gateway)
+        log.unlink()
+        icacls(folder, "/grant", "*S-1-5-11:(OI)(CI)R")
+        with pytest.raises(PermissionError):
+            server.create_app(settings, gateway)
+    assert list(folder.iterdir()) == []
+
+
+@windows_only
+def test_an_open_vault_folder_is_refused_before_side_files_exist(folder: Path) -> None:
+    _vault(folder)
+    icacls(folder / "vault.db", "/inheritance:d")
+    icacls(folder, "/grant", "*S-1-5-11:(OI)(CI)R")
+    before = (folder / "vault.db").read_bytes()
+    with pytest.raises(PermissionError):
+        _vault(folder)
+    assert [path.name for path in folder.iterdir()] == ["vault.db"]
+    assert (folder / "vault.db").read_bytes() == before
+
+
 @windows_only
 @pytest.mark.parametrize("account", OTHERS)
 def test_an_existing_key_and_token_open_to_one_other_account_are_refused(
