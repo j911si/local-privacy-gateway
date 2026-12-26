@@ -87,8 +87,16 @@ async def test_a_request_past_the_admission_wait_gets_503_while_health_answers(
     client, _, _ = build(monkeypatch, _recording_handler(called), settings=settings)
     gate = asyncio.Event()
     held = json.dumps(request_body()).encode()
+
+    async def trickle() -> AsyncIterator[bytes]:
+        for byte in held[:-1]:
+            yield bytes([byte])
+            if not gate.is_set():
+                await asyncio.sleep(0.05)
+        yield held[-1:]
+
     async with client:
-        first = asyncio.create_task(client.post("/v1/messages", content=_chunks(held, gate)))
+        first = asyncio.create_task(client.post("/v1/messages", content=trickle()))
         await asyncio.sleep(0.05)
         busy = await client.post("/v1/messages", json=request_body())
         health = await client.get("/health")
@@ -102,6 +110,25 @@ async def test_a_request_past_the_admission_wait_gets_503_while_health_answers(
     assert done.status_code == 200
     assert len(called) == 1
     assert sorted(_verdicts(tmp_path)) == ["error", "ok"]
+
+
+@pytest.mark.asyncio
+async def test_a_stalled_upload_gets_408_and_frees_its_slot(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    called: list[httpx.Request] = []
+    settings = _settings(tmp_path, max_concurrent=1, admission_wait_s=0.2)
+    client, _, _ = build(monkeypatch, _recording_handler(called), settings=settings)
+    never = asyncio.Event()
+    async with client:
+        stalled = await client.post("/v1/messages", content=_chunks(b'{"model"', never))
+        later = await client.post("/v1/messages", json=request_body())
+
+    assert stalled.status_code == 408
+    assert stalled.json()["error"]["type"] == "privacy_gateway_request_timeout"
+    assert later.status_code == 200
+    assert len(called) == 1
+    assert _verdicts(tmp_path) == ["error", "ok"]
 
 
 @pytest.mark.asyncio

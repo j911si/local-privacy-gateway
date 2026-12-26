@@ -1024,6 +1024,7 @@ Limits of this setup:
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
 | 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream. |
 | 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. |
+| 408 | `privacy_gateway_request_timeout` | The request body stopped arriving for `PGW_PROXY_ADMISSION_WAIT` seconds. Nothing is sent upstream. |
 | 413 | `privacy_gateway_too_large` | Request body larger than `PGW_PROXY_MAX_BODY_BYTES` (32 MiB). Nothing is sent upstream. |
 | 422 | `privacy_gateway_rejected` | `POST` to `/v1/messages…` that cannot be transformed: `Content-Encoding` set, or a sub-path such as `/v1/messages/batches`. Also any `POST`/`PUT`/`PATCH`/`DELETE` to another path not listed in `PGW_PROXY_PASSTHROUGH_PATHS`, and a `GET`/`HEAD`/`OPTIONS` with a body. Nothing is sent upstream. |
 | 422 | `privacy_gateway_tool_restore_denied` | `PGW_PROXY_TOOL_RESTORE_ON_DENY=block` and a tool call in a non-streaming answer holds a placeholder that no rule releases. The client gets none of the answer. In a stream the same type arrives as an `error` event. The message lists class names and a count. |
@@ -1033,6 +1034,13 @@ Limits of this setup:
 | 503 | `privacy_gateway_timeout` | The rescan of the body exceeded `PGW_PROXY_RESCAN_BUDGET`. Nothing is sent upstream. |
 | 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Nothing is sent upstream. |
 
+Upstream status codes and error bodies are passed through unchanged.
+
+```bash
+$ curl -s -X POST http://127.0.0.1:8787/v1/messages -H 'content-type: application/json' -d 'not json'
+{"type":"error","error":{"type":"privacy_gateway_rejected","message":"request body is not a transformable JSON object"}}
+```
+
 ### Availability limits
 
 The proxy checks the body size against `Content-Length` and again while it reads, so a chunked
@@ -1041,24 +1049,19 @@ proxy had before it became a setting. It leaves room for Claude Code requests th
 830 KB of tool definitions alone plus a long history and images.
 
 A request holds one of `PGW_PROXY_MAX_CONCURRENT` slots from reading its body until the upstream
-call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. Every
-413, 499 and 503 above writes a `proxy_request` line with `verdict: error` and a warning without
+call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. A body
+that stops arriving for `PGW_PROXY_ADMISSION_WAIT` seconds gets 408 and frees its slot. Every
+408, 413, 499 and 503 in the table above writes a `proxy_request` line with `verdict: error` and a warning without
 values in the service log (`refused 413 on /v1/messages before the upstream call`).
 
 Detection runs on the event loop. While one large request is checked, `/health` and every other
 request wait: 1 MiB of synthetic prose took about 8 s on the development machine, and `/health`
-answered only after it. The slots bound memory and queue length, they do not make detection
-parallel. The connect timeout to the upstream is 10 s and starts after detection.
+answered only after it. The slots limit how many bodies are read at the same time and how long a
+request waits for one; the number of waiting requests is not limited. The slots do not make
+detection parallel and do not keep it from blocking the loop. The connect timeout to the upstream is 10 s and starts after detection.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.
-
-Upstream status codes and error bodies are passed through unchanged.
-
-```bash
-$ curl -s -X POST http://127.0.0.1:8787/v1/messages -H 'content-type: application/json' -d 'not json'
-{"type":"error","error":{"type":"privacy_gateway_rejected","message":"request body is not a transformable JSON object"}}
-```
 
 ### Debug mode
 

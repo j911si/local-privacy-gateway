@@ -206,9 +206,14 @@ async def _dispatch(
 
     try:
         try:
-            raw = await _read_body(request, settings.max_body_bytes)
+            raw = await _read_body(request, settings.max_body_bytes, settings.admission_wait_s)
         except ClientDisconnect:
             return _disconnected(gateway, request, settings, trail, logged)
+        except TimeoutError:
+            return _refused(
+                gateway, request, settings, trail, logged, "privacy_gateway_request_timeout",
+                "request body stalled", 408,
+            )
         if raw is None:
             return _too_large(gateway, request, settings, trail, logged)
         return await _admitted(
@@ -218,15 +223,26 @@ async def _dispatch(
         release_slot()
 
 
-async def _read_body(request: Request, limit: int) -> bytes | None:
-    """The request body, or None as soon as it grows past `limit` bytes (chunked too)."""
+async def _client_gone(request: Request) -> bool:
+    """True when the client closed; the first probe resumes reading, the loop turn reads EOF."""
+    if await request.is_disconnected():
+        return True
+    await asyncio.sleep(0)
+    return await request.is_disconnected()
+
+
+async def _read_body(request: Request, limit: int, idle_s: float) -> bytes | None:
+    """The body, or None past `limit` bytes (chunked too); TimeoutError after `idle_s` silence."""
     chunks: list[bytes] = []
     size = 0
-    async for chunk in request.stream():
-        size += len(chunk)
-        if size > limit:
-            return None
-        chunks.append(chunk)
+    loop = asyncio.get_running_loop()
+    async with asyncio.timeout(idle_s) as deadline:
+        async for chunk in request.stream():
+            deadline.reschedule(loop.time() + idle_s)
+            size += len(chunk)
+            if size > limit:
+                return None
+            chunks.append(chunk)
     return b"".join(chunks)
 
 
@@ -492,7 +508,7 @@ async def _forward(
         record("error", "ok", **outcome)
         return _unencodable_header()
     release_slot()
-    if await request.is_disconnected():
+    if await _client_gone(request):
         _audit(
             gateway, key, path, fields, session, "rejected", streaming, started, include_system
         )
