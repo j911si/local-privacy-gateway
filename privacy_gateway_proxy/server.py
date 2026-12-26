@@ -24,6 +24,7 @@ from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
 from privacy_gateway.audit import RequestAuditLog
+from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import LeakageError
 from privacy_gateway.windows_acl import refuse_if_open, refuse_open_folder
 from privacy_gateway_proxy import audit_trail, tool_policy
@@ -111,7 +112,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
     sessions: OrderedDict[str, Any] = OrderedDict()
     slots = asyncio.Semaphore(settings.max_concurrent)
-    _refuse_open_folders(settings, gateway)
+    _refuse_locations(settings, gateway)
     trail = RequestAuditLog(audit_dir_for(settings))
     refusals = RefusalThrottle()
     tool_trail = RequestAuditLog(audit_dir_for(settings), prefix=tool_policy.AUDIT_PREFIX)
@@ -167,11 +168,17 @@ class RefusalThrottle:
         return self._suppressed.pop(key, 0)
 
 
-def _refuse_open_folders(settings: ProxySettings, gateway: Any) -> None:
-    """Windows: stop the start, a log refused at its first write is refused after the request."""
-    audit = getattr(getattr(gateway, "config", None), "audit", None)
-    core_log = getattr(audit, "path", None)
+def _refuse_locations(settings: ProxySettings, gateway: Any) -> None:
+    """Stop the start: a log refused at its first write is refused after the request."""
+    config = getattr(gateway, "config", None)
+    core_log = getattr(getattr(config, "audit", None), "path", None)
+    vault = getattr(config, "vault", None)
     requests = Path(audit_dir_for(settings))
+    private = [requests, core_log, settings.debug_dir]
+    private += [getattr(vault, "db_path", None), getattr(vault, "key_file", None)]
+    for path in private:
+        if path is not None:
+            refuse_remote_location(Path(path))
     refuse_open_folder(requests, *requests.glob("*.jsonl"))
     if core_log is not None:
         refuse_open_folder(Path(core_log).parent, Path(core_log))
@@ -792,6 +799,7 @@ def _debug_dump(settings: ProxySettings, session_key: str, body: dict, suffix: s
     directory = settings.debug_dir
     if directory is None:
         return
+    refuse_remote_location(directory)
     directory.mkdir(parents=True, exist_ok=True, mode=0o700)
     os.chmod(directory, 0o700)
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%S.%f")

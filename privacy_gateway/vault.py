@@ -19,6 +19,7 @@ from uuid import uuid4
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .locations import refuse_remote_location
 from .model import SessionInfo, VaultEntry, VaultError
 from .tokens import NUMBERED_TOKEN
 from .windows_acl import refuse_if_open, refuse_open_folder
@@ -116,6 +117,7 @@ def _restrict(db_path: Path) -> None:
 def load_or_create_key(path: Path) -> bytes:
     """Return the vault key, creating a new 0600 key file when absent."""
     path = Path(path)
+    refuse_remote_location(path)
     if path.exists():
         descriptor = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
         try:
@@ -148,8 +150,9 @@ class Vault:
     """Stores token mappings encrypted per session."""
 
     def __init__(self, db_path: Path, key_file: Path) -> None:
-        self._aesgcm = AESGCM(load_or_create_key(Path(key_file)))
         db_path = Path(db_path)
+        refuse_remote_location(db_path)
+        self._aesgcm = AESGCM(load_or_create_key(Path(key_file)))
         _ensure_private_parent(db_path)
         self._db_path = db_path
         if os.name == "nt":  # check before SQLite writes anything, its side files included

@@ -9,6 +9,7 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from .locations import refuse_remote_location
 from .windows_acl import refuse_if_open
 
 DAILY_FILE = re.compile(r"^audit-(\d{4}-\d{2}-\d{2})\.jsonl$")
@@ -99,6 +100,7 @@ class AuditLog:
     def _write(self, event: str, **fields: object) -> None:
         if self._path is None:
             return
+        refuse_remote_location(self._path)
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
         os.chmod(parent, 0o700)
@@ -129,6 +131,7 @@ class RequestAuditLog:
     def write(self, event: str, fields: dict[str, object]) -> Path:
         """Append one entry to today's file, rotating old files once per day and process."""
         now = self._clock().astimezone(UTC)
+        refuse_remote_location(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         os.chmod(self.directory, 0o700)
         today = now.date()

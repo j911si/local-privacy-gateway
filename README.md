@@ -276,6 +276,26 @@ Both parent directories are created with mode `0700`. The key file is created on
 it up together with the database, because without the key the vault cannot be decrypted and every
 stored token is lost.
 
+### Where private files may be
+
+The vault, its key, the proxy auth token file, the audit logs and debug dumps have to be on a local
+disk of this machine. The defaults above are. At any other place the gateway refuses them before it
+creates or reads anything, and the proxy does not start.
+
+- **Cloud-synced folders** (all systems). Recognized are the default folder names of OneDrive,
+  Dropbox, Google Drive, iCloud Drive, Nextcloud and ownCloud, everything below
+  `~/Library/CloudStorage` and `~/Library/Mobile Documents` on macOS, the folders in the `OneDrive*`
+  variables, and folders with a Dropbox or Syncthing marker.
+- **Network drives.** On Linux only known local file system types are accepted, so NFS, SMB, SSHFS
+  and unknown types are refused. On macOS everything below `/Volumes`, `/Network` and `/net` is
+  refused, external disks included, because the file system type cannot be read there. For Windows
+  see [below](#windows).
+- **Not recognized:** other sync clients, renamed folders without such a marker, macOS Desktop and
+  Documents synced by iCloud, backup software, and shares mounted elsewhere on macOS. Keep the
+  defaults if you are not sure.
+
+Files written with `--out` or `--session-file` are not covered by this check.
+
 ### Windows
 
 The library, the `pgw` CLI and `pgw-proxy serve` run on Windows (tested on Windows 11 with
@@ -290,7 +310,7 @@ What protects the key differs from macOS and Linux:
   `PGW_PROXY_AUTH_TOKEN_FILE`, the audit logs, debug dumps and files written with `--out` or
   `--session-file`; nothing is written into a refused file. The proxy checks its log folders and
   the vault folder before it uses them, and does not start when a log folder is open to others.
-- **Local drives only.** The same files are refused on a network share, on a mapped network drive
+- **Local drives only.** The files of the ACL check are refused on a network share, on a mapped drive
   and wherever Windows cannot name a local drive. The check follows links to the real location. It
   runs on the opened file, so Windows does contact the server, and an empty file can stay there.
 - **The profile ACLs protect it.** By default only the user, `SYSTEM` and the local
