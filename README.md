@@ -303,8 +303,9 @@ What protects the key differs from macOS and Linux:
   the client is pointed at it with `$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787"`.
 - **Tests.** Tests that need POSIX modes, `O_NOFOLLOW`, launchd or `SIGALRM` are
   marked `posix_only` and skipped; fixtures that only add a `SIGALRM` time limit run without it.
-  The regex timing checks run with their absolute limit only, because Windows counts CPU time in
-  steps of about 15.6 ms. CI on macOS and Linux keeps covering the rest.
+  The regex timing checks run at one input size with a limit of 2 s instead of 1 s, and compare two
+  sizes only when a scan takes 0.25 s or more, because Windows counts CPU time in steps of about
+  15.6 ms. CI on macOS and Linux keeps covering the rest.
 
 ### Environment variables
 
