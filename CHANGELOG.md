@@ -6,7 +6,7 @@ All notable changes to this project are documented in this file. The format foll
 
 ## Unreleased
 
-Planned as 0.2.1. Lines marked TODO describe work in progress; they are not results.
+Planned as 0.2.1.
 
 ### Added
 - Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). A vault key
@@ -21,8 +21,12 @@ Planned as 0.2.1. Lines marked TODO describe work in progress; they are not resu
   request still delays every other request, `/health` included.
 
 ### Fixed
-- TODO: HTTP 422 for requests with large tool lists (blocking-class findings in tool
-  definitions). Cause under analysis; the blocking of real values stays as it is.
+- A digit run made only of zeros no longer counts as a valid card number. Zod writes the nil UUID
+  `00000000-0000-0000-0000-000000000000` into the `pattern` of `format: uuid` schemas, the zeros
+  passed the Luhn check, and with `PGW_PROXY_UNCHECKED_FIELDS=block` every request carrying such a
+  tool definition was refused with 422 (`CREDIT_CARD`). Real card numbers are still detected and
+  still block. Email addresses and tax IDs inside tool descriptions still block with 422; whether
+  tool descriptions may be pseudonymized is an open decision, so the tool contract is unchanged.
 - `docs/AGENT-INSTALL.md`: a `POST /v1/messages` with a non-JSON body returns 400
   `invalid_request_error`, not 422 (Prompt A and its copy in the README).
 - `docs/AGENT-INSTALL.md` and the example systemd unit no longer tell OAuth/subscription users to
