@@ -12,7 +12,11 @@ Planned as 0.2.1. Lines marked TODO describe work in progress; they are not resu
 - TODO (PR #5, PLUCNT): Windows support. Not merged yet.
 - TODO: Windows CI job (`windows-latest`) that checks the effective ACLs of the vault key file and
   the proxy auth token file. Required before PR #5 is merged.
-- TODO: size limit for the scanned text and an admission limit for concurrent large requests.
+- Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked
+  body is read), `PGW_PROXY_MAX_CONCURRENT` (4 slots) and `PGW_PROXY_ADMISSION_WAIT` (60 s). New
+  answers before any upstream call: 408 for a stalled body, 499 when the client has gone, 503
+  `privacy_gateway_busy` with `Retry-After`. Detection still runs on the event loop, so one large
+  request still delays every other request, `/health` included.
 
 ### Fixed
 - TODO: HTTP 422 for requests with large tool lists (blocking-class findings in tool
