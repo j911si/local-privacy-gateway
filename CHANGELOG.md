@@ -15,7 +15,7 @@ All notable changes to this project are documented in this file. The format foll
   profile.
 - The vault, its key, the auth token file, audit logs and debug dumps are refused in known
   cloud-synced folders (all systems) and on network mounts (Linux: every file system type not known
-  to be local; macOS: everything below `/Volumes`, external disks included). **If your files are at
+  to be local; macOS: everything outside the startup disk, external disks included). **If your files are at
   such a place, the proxy no longer starts: move them to a local disk first.** The README lists what
   is not recognized.
 - Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked
@@ -27,6 +27,11 @@ All notable changes to this project are documented in this file. The format foll
   object (`status`, `reason` `auth_missing`/`auth_invalid`/`host_refused`, `method`,
   `suppressed`), so refused requests are visible in the request log. At most one line per reason,
   path group and minute, the rest is counted. No token, host or header value is logged.
+
+### Changed
+- README: shorter introduction, architecture diagram, installation steps per system, one list of
+  unsupported cases. The agent prompt is now only in `docs/AGENT-INSTALL.md`.
+- SECURITY.md describes what counts as a vulnerability.
 
 ### Fixed
 - A `document` block with a text source inside a `tool_result` is now pseudonymized like one at
@@ -44,7 +49,7 @@ All notable changes to this project are documented in this file. The format foll
   still block. Email addresses and tax IDs inside tool descriptions still block with 422; whether
   tool descriptions may be pseudonymized is an open decision, so the tool contract is unchanged.
 - `docs/AGENT-INSTALL.md`: a `POST /v1/messages` with a non-JSON body returns 400
-  `invalid_request_error`, not 422 (Prompt A and its copy in the README).
+  `invalid_request_error`, not 422 (Prompt A).
 - `docs/AGENT-INSTALL.md` and the example systemd unit no longer tell OAuth/subscription users to
   set `PGW_PROXY_TRANSFORM_SYSTEM=0`. Since 0.2.0 the default works with an OAuth login. With `0`
   and the default `PGW_PROXY_UNCHECKED_FIELDS=block`, a `/home/<name>/` path in the system prompt
@@ -52,7 +57,7 @@ All notable changes to this project are documented in this file. The format foll
 - README, Access control: Claude Code sends `HEAD /api/hello` without the `x-pgw-auth` header; with
   a token set it gets 401 and the session goes on.
 
-## 0.2.0 – 2026-11-28
+## 0.2.0 - 2026-11-28
 
 ### Security
 - A run of `github_pat_` followed by a non-ASCII letter made the GitHub token rule quadratic
@@ -205,7 +210,7 @@ All notable changes to this project are documented in this file. The format foll
   Kept at `0`, the unchanged system prompt carries your user name in the working directory and
   the auto-memory path, and every request is blocked with 422.
 
-## 0.1.0 – 2026-09-23
+## 0.1.0 - 2026-09-23
 
 Initial release.
 

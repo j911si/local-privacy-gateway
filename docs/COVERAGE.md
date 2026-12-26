@@ -1,10 +1,10 @@
 # Coverage register
 
-What the default rules of version 0.2.0 detect, sorted by how much evidence there is. The
+What the default rules of version 0.2.1 detect, sorted by how much evidence there is. The
 configuration defines 141 entity classes. Most of them are names for things a rule, a label or
 your own dictionary can mark; they are not 141 data types the gateway finds reliably.
 
-This register is written by hand for 0.2.0 from the rule set and from a probe with synthetic
+This register is written by hand from the rule set and from a probe with synthetic
 example values (2026-11-27). Generating it from recognizer metadata and test results is planned,
 see [ROADMAP.md](../ROADMAP.md). No row here is a statement about legal compliance in any
 country.
@@ -14,7 +14,7 @@ country.
 All rules run on every text. Nothing is switched off because a text looks like another language.
 Labels, salutations, address grammar, context words and the bundled name, city and medical lists
 exist in German and English only. The `languages` setting in the configuration is read but has
-no effect in 0.2.0.
+no effect in 0.2.1.
 
 ## 1. Implemented and tested
 
@@ -94,7 +94,7 @@ Probed on 2026-11-27 with published example values; none of these was replaced:
 - addresses that do not follow German or English street grammar;
 - anything in images, PDFs or other binary content.
 
-Known gaps inside the covered formats, accepted for the 0.2.0 alpha:
+Known gaps inside the covered formats, accepted for the alpha:
 
 - letters of other scripts that only look Latin: a Cyrillic `Е` in an IBAN country code hides the
   IBAN (behind an `IBAN` label only the number groups are replaced), a Cyrillic letter in a name
