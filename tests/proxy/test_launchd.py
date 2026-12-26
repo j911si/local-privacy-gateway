@@ -115,9 +115,7 @@ def test_uninstall_boots_out_and_removes_plist(
 
 
 @pytest.mark.posix_only
-def test_uninstall_tolerates_missing_plist(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_uninstall_tolerates_missing_plist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(launchd, "plist_path", lambda label: tmp_path / "missing.plist")
     monkeypatch.setattr(launchd, "_run", Recorder(returncode=3))
 
@@ -176,7 +174,7 @@ def test_program_args_point_at_the_repo_root(tmp_path: Path) -> None:
     args = cli.program_args(tmp_path)
 
     assert args[1:] == ["run", "--project", str(tmp_path), "pgw-proxy", "serve"]
-    assert args[0].endswith("uv")
+    assert Path(args[0]).stem.lower() == "uv"
     assert cli.REPO_ROOT == Path(launchd.__file__).resolve().parent.parent
 
 

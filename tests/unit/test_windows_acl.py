@@ -29,13 +29,18 @@ ACL_SCRIPT = (
 
 def broad_readers(path: Path) -> list[str]:
     """Allow entries of the effective DACL (inherited included) that let broad groups read."""
-    out = subprocess.run(
-        ["powershell", "-NoProfile", "-NonInteractive", "-Command", ACL_SCRIPT],
-        env={**os.environ, "PGW_ACL_PATH": str(path)},
+    shell = shutil.which("pwsh") or "powershell"
+    # keep a pwsh 7 PSModulePath out of a Windows PowerShell 5.1 fallback
+    env = {k: v for k, v in os.environ.items() if k != "PSModulePath"}
+    run = subprocess.run(
+        [shell, "-NoProfile", "-NonInteractive", "-Command", ACL_SCRIPT],
+        env={**env, "PGW_ACL_PATH": str(path)},
         capture_output=True,
         text=True,
-        check=True,
-    ).stdout
+        check=False,
+    )
+    assert run.returncode == 0, run.stderr
+    out = run.stdout
     entries = [line.split("|") for line in out.splitlines() if line.count("|") == 2]
     assert entries, f"no ACL entries read for {path}"
     return [
