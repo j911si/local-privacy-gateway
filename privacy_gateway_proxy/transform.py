@@ -378,7 +378,7 @@ def _unchecked_block(block: Any, path: Path, refs: list[UncheckedRef]) -> None:
 
 def _unchecked_result_item(item: Any, path: Path, refs: list[UncheckedRef]) -> None:
     if isinstance(item, dict) and (
-        item.get("type") == "text"
+        item.get("type") in ("text", "tool_use", "tool_result")
         or (item.get("type") == "document" and _text_source(item.get("source")))
     ):
         _unchecked_block(item, path, refs)
@@ -499,7 +499,7 @@ def _collect_content(content: Any, path: Path, refs: list[TextRef]) -> None:
         if block_type == "text":
             _add_if_str(refs, (*path, index, "text"), block.get("text"))
         elif block_type == "tool_result":
-            _collect_tool_result(block.get("content"), (*path, index, "content"), refs)
+            _collect_content(block.get("content"), (*path, index, "content"), refs)
         elif block_type == "tool_use":
             _collect_keyed(block.get("input"), (*path, index, "input"), refs)
         elif block_type == "document":
@@ -509,19 +509,6 @@ def _collect_content(content: Any, path: Path, refs: list[TextRef]) -> None:
 def _collect_document(source: Any, path: Path, refs: list[TextRef]) -> None:
     if isinstance(source, dict) and source.get("type") == "text":
         _add_if_str(refs, (*path, "data"), source.get("data"))
-
-
-def _collect_tool_result(content: Any, path: Path, refs: list[TextRef]) -> None:
-    if isinstance(content, str):
-        _add(refs, path, content)
-        return
-    if not isinstance(content, list):
-        return
-    for index, block in enumerate(content):
-        if isinstance(block, dict) and block.get("type") == "text":
-            _add_if_str(refs, (*path, index, "text"), block.get("text"))
-        elif isinstance(block, dict) and block.get("type") == "document":
-            _collect_document(block.get("source"), (*path, index, "source"), refs)
 
 
 def _collect_strings(value: Any, path: Path, refs: list[TextRef]) -> None:
