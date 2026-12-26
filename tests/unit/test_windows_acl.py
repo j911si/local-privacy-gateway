@@ -1,4 +1,4 @@
-"""On Windows the key and token files must not be readable by broad groups, as 0600 on POSIX."""
+"""On Windows no other account may open the gateway's private files, as with 0600 on POSIX."""
 
 from __future__ import annotations
 
@@ -6,114 +6,221 @@ import os
 import shutil
 import subprocess
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 
-from privacy_gateway.model import VaultError
-from privacy_gateway.vault import load_or_create_key
-from privacy_gateway.windows_acl import sddl_is_broad
-from privacy_gateway_proxy.settings import ConfigError, _read_token_file
+from privacy_gateway import windows_acl
+from privacy_gateway.audit import AuditLog, RequestAuditLog
+from privacy_gateway.cli import _write_private
+from privacy_gateway.vault import Vault, load_or_create_key
+from privacy_gateway.windows_acl import refuse_if_open, sddl_is_private
+from privacy_gateway_proxy.settings import ConfigError, ProxySettings, _read_token_file
 
 windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
 
-# Everyone, Anonymous, Interactive, Authenticated Users, BUILTIN\Users
-BROAD_SIDS = {"S-1-1-0", "S-1-5-7", "S-1-5-4", "S-1-5-11", "S-1-5-32-545"}
-# ReadData, GenericAll, GenericRead
-READ_BITS = 0x1 | 0x10000000 | 0x80000000
-ACL_SCRIPT = (
-    "(Get-Acl -LiteralPath $env:PGW_ACL_PATH).Access | ForEach-Object { '{0}|{1}|{2}' -f "
-    "$_.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value, "
-    "[int64]$_.FileSystemRights, $_.AccessControlType }"
-)
-
-
-def broad_readers(path: Path) -> list[str]:
-    """Allow entries of the effective DACL (inherited included) that let broad groups read."""
-    shell = shutil.which("pwsh") or "powershell"
-    # keep a pwsh 7 PSModulePath out of a Windows PowerShell 5.1 fallback
-    env = {k: v for k, v in os.environ.items() if k != "PSModulePath"}
-    run = subprocess.run(
-        [shell, "-NoProfile", "-NonInteractive", "-Command", ACL_SCRIPT],
-        env={**env, "PGW_ACL_PATH": str(path)},
-        capture_output=True,
-        text=True,
-        check=False,
-    )
-    assert run.returncode == 0, run.stderr
-    out = run.stdout
-    entries = [line.split("|") for line in out.splitlines() if line.count("|") == 2]
-    assert entries, f"no ACL entries read for {path}"
-    return [
-        f"{sid} rights={rights}"
-        for sid, rights, kind in entries
-        if kind == "Allow" and sid in BROAD_SIDS and int(rights) & READ_BITS
-    ]
-
-
-@pytest.fixture
-def outside_profile() -> Iterator[Path]:
-    """A directory on the system drive, outside the user profile and its ACLs."""
-    root = Path(os.environ.get("SystemDrive", "C:") + "\\") / f"pgw-acl-{uuid.uuid4().hex}"
-    root.mkdir()
-    yield root
-    shutil.rmtree(root, ignore_errors=True)
+USER = "S-1-5-21-1-2-3-1001"
+OTHER = "S-1-5-21-1-2-3-1002"
+SECRET = "synthetic-secret"
+# Everyone, Authenticated Users, Users, Guests, Local Service, and one single other account
+OTHERS = ["*S-1-1-0", "*S-1-5-11", "*S-1-5-32-545", "*S-1-5-32-546", "*S-1-5-19", "Guest"]
 
 
 @pytest.mark.parametrize(
-    ("sddl", "broad"),
+    ("sddl", "private"),
     [
-        ("D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;S-1-5-21-1-2-3-1001)", False),
-        ("D:AI(A;ID;0x1301bf;;;AU)(A;ID;FA;;;SY)", True),
-        ("D:(A;ID;0x1200a9;;;BU)", True),
-        ("D:(D;;FA;;;WD)(A;;FA;;;SY)", False),
-        ('D:(XA;;FR;;;WD;(@User.Title=="x"))', True),
-        ("D:NO_ACCESS_CONTROL", True),
-        ("", True),
+        (f"O:{USER}D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;{USER})", True),
+        (f"O:BAD:AI(A;ID;FA;;;SY)(A;ID;FA;;;{USER})", True),
+        ("O:BAD:P(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;FA;;;OW)", True),
+        (f"O:{USER}D:(D;;FA;;;WD)(A;;FA;;;SY)", True),
+        (f"O:{USER}D:(A;;FA;;;{USER})(A;;FR;;;{OTHER})", False),
+        (f"O:{USER}D:(A;;WD;;;{OTHER})", False),
+        (f"O:{OTHER}D:(A;;FA;;;{USER})", False),
+        (f"O:{OTHER}D:(A;;FA;;;OW)", False),
+        (f"O:{USER}D:AI(A;ID;0x1301bf;;;AU)(A;ID;FA;;;SY)", False),
+        (f"O:{USER}D:(A;ID;0x1200a9;;;BU)", False),
+        (f"O:{USER}D:(A;;FA;;;LA)", False),
+        (f'O:{USER}D:(XA;;FR;;;WD;(@User.Title=="x"))', False),
+        (f"O:{USER}D:(OA;;FR;;;{USER})", False),
+        (f"O:{USER}D:NO_ACCESS_CONTROL", False),
+        (f"O:{USER}", False),
+        (f"D:(A;;FA;;;{USER})", False),
+        ("", False),
     ],
 )
-def test_sddl_is_broad(sddl: str, broad: bool) -> None:
-    assert sddl_is_broad(sddl) is broad
+def test_sddl_is_private(sddl: str, private: bool) -> None:
+    assert sddl_is_private(sddl, USER) is private
+
+
+def test_the_built_in_administrator_is_known_by_its_alias() -> None:
+    assert sddl_is_private("O:LAD:(A;;FA;;;LA)", "S-1-5-21-1-2-3-500")
+
+
+def icacls(path: Path, *arguments: str) -> None:
+    run = subprocess.run(
+        ["icacls", str(path), *arguments], capture_output=True, text=True, check=False
+    )
+    assert run.returncode == 0, run.stdout + run.stderr
+
+
+@pytest.fixture
+def folder() -> Iterator[Path]:
+    """A plain folder in the profile; tmp_path is no proof, Python gives its 0700 an own ACL."""
+    root = Path(os.environ["LOCALAPPDATA"]) / f"pgw-acl-{uuid.uuid4().hex}"
+    root.mkdir()
+    yield root
+    shutil.rmtree(root)
+
+
+def _key(folder: Path) -> Path:
+    load_or_create_key(folder / "vault.key")
+    return folder / "vault.key"
+
+
+def _token(folder: Path) -> Path:
+    path = folder / "token"
+    path.write_text(SECRET, encoding="utf-8")
+    assert _read_token_file(path) == SECRET
+    return path
+
+
+def _cli_output(folder: Path) -> Path:
+    _write_private(folder / "out.txt", SECRET)
+    return folder / "out.txt"
+
+
+def _audit(folder: Path) -> Path:
+    AuditLog(folder / "audit.jsonl").vault_purge(1)
+    return folder / "audit.jsonl"
+
+
+def _request_audit(folder: Path) -> Path:
+    clock = datetime(2026, 1, 2, tzinfo=UTC)
+    return RequestAuditLog(folder, clock=lambda: clock).write("proxy_request", {})
+
+
+def _vault(folder: Path) -> Path:
+    # the key stays private, so the database alone decides
+    with Vault(folder / "vault.db", folder.parent / f"{folder.name}.key"):
+        pass
+    return folder / "vault.db"
+
+
+def _dump(folder: Path) -> Path:
+    from privacy_gateway_proxy.server import _debug_dump
+
+    settings = ProxySettings(debug_dir=folder)
+    _debug_dump(settings, "key", {"text": SECRET})
+    return next(folder.glob("*.json"))
+
+
+WRITERS = [_key, _token, _cli_output, _audit, _request_audit, _vault, _dump]
+
+
+@pytest.fixture(autouse=True)
+def _remove_the_vault_key(request: pytest.FixtureRequest) -> Iterator[None]:
+    yield
+    if "folder" in request.fixturenames:
+        root = request.getfixturevalue("folder")
+        (root.parent / f"{root.name}.key").unlink(missing_ok=True)
 
 
 @windows_only
-def test_key_in_profile_is_private(tmp_path: Path) -> None:
-    key = tmp_path / "vault.key"
-    load_or_create_key(key)
-    assert broad_readers(key) == []
+@pytest.mark.parametrize("use", WRITERS)
+def test_a_folder_in_the_profile_works(folder: Path, use: Callable[[Path], Path]) -> None:
+    assert use(folder).stat().st_size > 0
 
 
 @windows_only
-def test_key_outside_profile_is_refused(outside_profile: Path) -> None:
-    key = outside_profile / "keys" / "vault.key"
-    if not broad_readers(outside_profile):
-        pytest.skip("system drive ACL is not broad here, nothing to refuse")
-    with pytest.raises(VaultError):
+@pytest.mark.parametrize("use", WRITERS)
+def test_a_folder_open_to_others_is_refused(folder: Path, use: Callable[[Path], Path]) -> None:
+    icacls(folder, "/grant", "*S-1-5-11:(OI)(CI)R")
+    with pytest.raises((PermissionError, ConfigError)):
+        use(folder)
+    assert not (folder / "vault.key").exists()
+    left = [path for path in folder.iterdir() if path.name not in {"token", "vault.db"}]
+    assert all(path.stat().st_size == 0 for path in left)
+
+
+@windows_only
+@pytest.mark.parametrize("account", OTHERS)
+def test_an_existing_key_and_token_open_to_one_other_account_are_refused(
+    folder: Path, account: str
+) -> None:
+    key, token = _key(folder), _token(folder)
+    for path in (key, token):
+        icacls(path, "/grant", f"{account}:R")
+    with pytest.raises(PermissionError):
         load_or_create_key(key)
-    assert not key.exists()
-    key.write_bytes(bytes(32))
-    with pytest.raises(VaultError):
-        load_or_create_key(key)
-
-
-@windows_only
-def test_broad_token_file_is_refused(outside_profile: Path) -> None:
-    token = outside_profile / "proxy-auth-token"
-    token.write_text("synthetic-test-token\n", encoding="utf-8")
-    if not broad_readers(token):
-        pytest.skip("system drive ACL is not broad here, nothing to refuse")
     with pytest.raises(ConfigError):
         _read_token_file(token)
 
 
 @windows_only
-def test_unreadable_acl_leaves_no_key_file(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def fail(path: Path) -> bool:
-        raise OSError(5, "cannot read the file permissions", str(path))
-
-    monkeypatch.setattr("privacy_gateway.vault.open_to_others", fail)
-    key = tmp_path / "vault.key"
-    with pytest.raises(OSError):
+def test_a_foreign_owner_is_refused(folder: Path) -> None:
+    key = _key(folder)
+    icacls(key, "/setowner", "*S-1-5-32-546")
+    with pytest.raises(PermissionError):
         load_or_create_key(key)
-    assert not key.exists()
+
+
+@windows_only
+def test_a_refused_output_file_keeps_its_content(folder: Path) -> None:
+    out = _cli_output(folder)
+    icacls(out, "/grant", "*S-1-1-0:R")
+    with pytest.raises(PermissionError):
+        _write_private(out, "x")
+    assert out.read_text(encoding="utf-8") == SECRET
+
+
+@windows_only
+def test_a_symbolic_link_to_the_key_is_refused(folder: Path) -> None:
+    link = folder / "link.key"
+    link.symlink_to(_key(folder))
+    with pytest.raises(PermissionError):
+        load_or_create_key(link)
+
+
+@windows_only
+def test_the_system_drive_outside_the_profile_is_checked() -> None:
+    """The default ACL of a new folder on C: lets every signed-in user read."""
+    root = Path(os.environ["SystemDrive"] + "\\") / f"pgw-acl-{uuid.uuid4().hex}"
+    root.mkdir()
+    try:
+        with pytest.raises(PermissionError):
+            load_or_create_key(root / "vault.key")
+        assert not (root / "vault.key").exists()
+    finally:
+        shutil.rmtree(root)
+
+
+@pytest.mark.parametrize("reader", ["_file_sddl", "_user_sid"])
+def test_an_unreadable_acl_refuses_access(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
+) -> None:
+    def fail(*_: object) -> str:
+        raise OSError(5, "cannot read the file permissions")
+
+    with (tmp_path / "file").open("wb") as handle, monkeypatch.context() as patch:
+        patch.setattr(windows_acl, "_file_sddl", lambda descriptor: f"O:{USER}D:")
+        patch.setattr(windows_acl, "_user_sid", lambda: USER)
+        patch.setattr(windows_acl.os, "name", "nt")
+        refuse_if_open(handle.fileno(), tmp_path / "file")
+        patch.setattr(windows_acl, reader, fail)
+        with pytest.raises(OSError, match="cannot read"):
+            refuse_if_open(handle.fileno(), tmp_path / "file")
+
+
+@windows_only
+def test_an_unreadable_acl_leaves_no_key_file(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(descriptor: int) -> str:
+        raise OSError(5, "cannot read the file permissions")
+
+    monkeypatch.setattr(windows_acl, "_file_sddl", fail)
+    with pytest.raises(OSError, match="cannot read"):
+        load_or_create_key(folder / "vault.key")
+    assert not (folder / "vault.key").exists()

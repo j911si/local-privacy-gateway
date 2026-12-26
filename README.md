@@ -283,9 +283,11 @@ Python 3.12). `~` is `%USERPROFILE%`, so the paths above end up below `C:\Users\
 What protects the key differs from macOS and Linux:
 
 - **An ACL check instead of the mode check.** Windows has no POSIX file modes, so `0600`/`0700`
-  above have no effect there. A vault key or a `PGW_PROXY_AUTH_TOKEN_FILE` whose ACL grants access
-  to a broad group (Everyone, Users, Authenticated Users, Domain Users and similar) is refused, and
-  a new key is not created in such a place. Access granted to a single other account is not noticed.
+  above have no effect there. Instead the owner and every allow entry of the file must be your own
+  account, `SYSTEM` or the local Administrators group. Any other account, an unknown kind of entry
+  or an ACL that cannot be read means the file is refused. This covers the vault, its key, the
+  `PGW_PROXY_AUTH_TOKEN_FILE`, the audit logs, debug dumps and files written with `--out` or
+  `--session-file`; nothing is written into a refused file.
 - **The profile ACLs protect it.** By default only the user, `SYSTEM` and the local
   Administrators group can open files below `%USERPROFILE%`, and new files inherit that. Keep the
   vault, the key and the token file inside the profile: a key moved elsewhere (another drive, a
@@ -293,15 +295,15 @@ What protects the key differs from macOS and Linux:
 - **Limits.** Local administrators and software running as an administrator or as `SYSTEM`
   (backup, endpoint agents) can read the key. Use BitLocker so a lost or stolen device does not
   expose it.
-- **No `O_NOFOLLOW`.** Opening the key, the audit logs and debug dumps does not refuse a symbolic
-  link on Windows. Creating one needs administrator rights or Developer Mode by default.
+- **Symbolic links.** Windows has no `O_NOFOLLOW`. The files above are refused when the path itself
+  is a symbolic link.
 - **No service installer.** `pgw-proxy install-launchd` is macOS only, and `pgw-proxy status` only
   checks the port. Run the proxy in a terminal or as a Task Scheduler task at logon. In PowerShell
   the client is pointed at it with `$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787"`.
-- **Tests.** Tests that need POSIX modes, symbolic links, launchd, `SIGKILL` or `SIGALRM` are
+- **Tests.** Tests that need POSIX modes, `O_NOFOLLOW`, launchd or `SIGALRM` are
   marked `posix_only` and skipped; fixtures that only add a `SIGALRM` time limit run without it.
-  The CPU-time scaling checks skip too, because Windows counts CPU time in steps of about 15.6 ms.
-  CI on macOS and Linux keeps covering them.
+  The regex timing checks run with their absolute limit only, because Windows counts CPU time in
+  steps of about 15.6 ms. CI on macOS and Linux keeps covering the rest.
 
 ### Environment variables
 

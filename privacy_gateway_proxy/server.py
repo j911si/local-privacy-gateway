@@ -24,6 +24,7 @@ from starlette.routing import Route
 
 from privacy_gateway.audit import RequestAuditLog
 from privacy_gateway.model import LeakageError
+from privacy_gateway.windows_acl import refuse_if_open
 from privacy_gateway_proxy import audit_trail, tool_policy
 from privacy_gateway_proxy.session_key import is_valid_key, session_key_for
 from privacy_gateway_proxy.settings import (
@@ -783,6 +784,7 @@ def _debug_dump(settings: ProxySettings, session_key: str, body: dict, suffix: s
     name = f"{stamp}-{audit_trail.audit_id(session_key)}{suffix}.json"
     descriptor = os.open(directory / name, DEBUG_FILE_FLAGS, DEBUG_FILE_MODE)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        refuse_if_open(descriptor, directory / name)
         json.dump(body, handle, ensure_ascii=False)
 
 

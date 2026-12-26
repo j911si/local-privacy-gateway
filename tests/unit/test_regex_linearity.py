@@ -107,7 +107,10 @@ def assert_linear(
     MAX_SECONDS even for a linear scan.
     """
     if sys.platform == "win32":
-        pytest.skip("CPU time on Windows is too coarse (about 15.6 ms) to compare runs")
+        # CPU time there moves in 15.6 ms steps, too coarse for ratios; the absolute limit still holds
+        text = payload(GROWTH * 2 * n)
+        assert _cpu(lambda: scan(text)) < MAX_SECONDS
+        return
     ratios: list[float] = []
     last_large = 0.0
     for size in (n // 2, 2 * n, 8 * n):

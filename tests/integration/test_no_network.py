@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 from pathlib import Path
 
 import pytest
@@ -87,56 +88,143 @@ def offending(source: str) -> set[str]:
     return imports | calls
 
 
-# ctypes is the only way to read a Windows DACL without a new dependency. windows_acl.py may load
-# exactly these two system DLLs by a literal name and no other library, so no network code is reachable.
-CTYPES_MODULE = "windows_acl.py"
+# ctypes is the only way to read a Windows DACL without a new dependency. windows_acl.py alone may
+# use it, and everything it touches is listed here: a new name, function or DLL fails the test.
+CTYPES_MODULE = PACKAGE_ROOT / "windows_acl.py"
 CTYPES_DLLS = frozenset({"advapi32", "kernel32"})
-CTYPES_LOADERS = frozenset(
-    {"CDLL", "cdll", "windll", "oledll", "OleDLL", "PyDLL", "pydll", "LibraryLoader", "util"}
+CTYPES_IMPORTS = {
+    "import ctypes", "import errno", "import os", "import re", "import msvcrt",
+    "from pathlib import Path", "from __future__ import annotations",
+}
+CTYPES_ATTRIBUTES = frozenset(
+    {
+        "ctypes.WinDLL", "ctypes.byref", "ctypes.c_ulong", "ctypes.c_void_p",
+        "ctypes.c_void_p.from_buffer", "ctypes.create_string_buffer", "ctypes.get_last_error",
+        "ctypes.wstring_at", "msvcrt.get_osfhandle",
+        "advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW",
+        "advapi32.ConvertSidToStringSidW", "advapi32.GetSecurityInfo",
+        "advapi32.GetTokenInformation", "advapi32.OpenProcessToken",
+        "kernel32.CloseHandle", "kernel32.LocalFree",
+        "errno.EACCES", "os.name", "os.path", "os.path.islink", "re.compile",
+        "_ALLOWED.findall", "_SDDL.fullmatch", "match.group", "user.endswith",
+    }
+)  # fmt: skip
+CTYPES_BUILTINS = frozenset(
+    {"OSError", "PermissionError", "bool", "frozenset", "int", "set", "str"}
 )
 
 
 def ctypes_use_is_bounded(source: str) -> bool:
-    """Only `import ctypes` and `ctypes.WinDLL` with a literal advapi32 or kernel32."""
-    if {n for n in imported_modules(source) if n.split(".")[0] == "ctypes"} != {"ctypes"}:
-        return False
-    for node in ast.walk(ast.parse(source)):
-        if isinstance(node, ast.Call) and dotted_name(node.func) == "ctypes.WinDLL":
-            first = node.args[0] if node.args else None
-            if not (isinstance(first, ast.Constant) and first.value in CTYPES_DLLS):
-                return False
-        if isinstance(node, ast.Attribute) and node.attr in CTYPES_LOADERS:
+    """True when the source uses only the imports, names, functions and DLLs listed above."""
+    tree = ast.parse(source)
+    nodes = list(ast.walk(tree))
+    dll_calls = {
+        id(node.func)
+        for node in nodes
+        if isinstance(node, ast.Call)
+        and dotted_name(node.func) == "ctypes.WinDLL"
+        and len(node.args) == 1
+        and isinstance(node.args[0], ast.Constant)
+        and node.args[0].value in CTYPES_DLLS
+        and all(keyword.arg == "use_last_error" for keyword in node.keywords)
+    }
+    attribute_bases = {id(node.value) for node in nodes if isinstance(node, ast.Attribute)}
+    for node in nodes:
+        if isinstance(node, (ast.Import, ast.ImportFrom)) and ast.unparse(node) not in CTYPES_IMPORTS:
             return False
+        if isinstance(node, ast.Subscript):
+            return False
+        if isinstance(node, ast.Attribute):
+            if ast.unparse(node) not in CTYPES_ATTRIBUTES:
+                return False
+            if node.attr == "WinDLL" and id(node) not in dll_calls:
+                return False
+        if isinstance(node, ast.Name):
+            if node.id in {"ctypes", "msvcrt"} and id(node) not in attribute_bases:
+                return False
+            if node.id.startswith("__") or (
+                hasattr(builtins, node.id) and node.id not in CTYPES_BUILTINS
+            ):
+                return False
     return True
+
+
+def borrows_ctypes(source: str) -> bool:
+    """True when a module reaches ctypes through windows_acl instead of importing it."""
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Attribute) and node.attr in {"ctypes", "msvcrt", "windows_acl"}:
+            return True
+        if isinstance(node, ast.Import) and any("windows_acl" in a.name for a in node.names):
+            return True
+        if isinstance(node, ast.ImportFrom):
+            names = {alias.name for alias in node.names}
+            if names & {"ctypes", "msvcrt", "windows_acl"}:
+                return True
+            if (node.module or "").endswith("windows_acl") and names != {"refuse_if_open"}:
+                return True
+    return False
 
 
 @pytest.mark.parametrize("path", sorted(PACKAGE_ROOT.rglob("*.py")), ids=str)
 def test_module_never_imports_the_network(path: Path) -> None:
     source = path.read_text(encoding="utf-8")
-    found = offending(source)
-    if path.name == CTYPES_MODULE and found == {"ctypes"}:
+    assert not borrows_ctypes(source)
+    if path == CTYPES_MODULE:
+        assert offending(source) == {"ctypes"}
         assert ctypes_use_is_bounded(source)
         return
-    assert found == set()
+    assert offending(source) == set()
+
+
+@pytest.mark.parametrize(
+    "addition",
+    [
+        'ctypes.WinDLL("ws2_32")',
+        "ctypes.WinDLL(name)",
+        'ctypes.WinDLL("kernel32", handle=1)',
+        'ctypes.WinDLL("kernel32", 0, 1)',
+        'ctypes.CDLL("libc.so.6")',
+        "ctypes.windll.ws2_32",
+        "ctypes.pythonapi.PyRun_SimpleString",
+        "ctypes.CFUNCTYPE(None)(1234)()",
+        'load = ctypes.WinDLL\nload("ws2_32")',
+        'c = ctypes\nc.WinDLL("ws2_32")',
+        'import ctypes as c\nc.WinDLL("ws2_32")',
+        'from ctypes import WinDLL\nWinDLL("ws2_32")',
+        "import ctypes.util",
+        "import socket",
+        'getattr(ctypes, "CDLL")',
+        'vars(ctypes)["CDLL"]',
+        'ctypes.__dict__["CDLL"]',
+        '__builtins__["__import__"]("socket")',
+        'kernel32 = ctypes.WinDLL("kernel32")\nkernel32.LoadLibraryW("ws2_32")',
+        'kernel32 = ctypes.WinDLL("kernel32")\nkernel32["LoadLibraryW"]("ws2_32")',
+        'ctypes.WinDLL("kernel32").GetProcAddress(1, b"connect")',
+        "import msvcrt\nx = msvcrt",
+        'os.system("ls")',
+    ],
+)
+def test_the_ctypes_exception_stays_bounded(addition: str) -> None:
+    source = CTYPES_MODULE.read_text(encoding="utf-8")
+    assert ctypes_use_is_bounded(source)
+    assert not ctypes_use_is_bounded(f"{source}\n{addition}\n")
 
 
 @pytest.mark.parametrize(
     "source",
     [
-        'import ctypes\nctypes.WinDLL("ws2_32")',
-        "import ctypes\nctypes.WinDLL(name)",
-        'import ctypes\nctypes.CDLL("libc.so.6")',
-        "import ctypes\nctypes.windll.ws2_32",
-        'from ctypes import WinDLL\nWinDLL("advapi32")',
-        'import ctypes.util\nctypes.WinDLL("advapi32")',
+        "from .windows_acl import ctypes",
+        "from privacy_gateway.windows_acl import ctypes as c",
+        "from .windows_acl import *",
+        "from .windows_acl import _file_sddl",
+        "from . import windows_acl",
+        "import privacy_gateway.windows_acl as w",
+        "import privacy_gateway\nprivacy_gateway.windows_acl",
+        "from .vault import x\nx.ctypes",
     ],
 )
-def test_the_ctypes_exception_stays_bounded(source: str) -> None:
-    assert not ctypes_use_is_bounded(source)
-
-
-def test_the_ctypes_exception_accepts_the_acl_reader() -> None:
-    assert ctypes_use_is_bounded((PACKAGE_ROOT / CTYPES_MODULE).read_text(encoding="utf-8"))
+def test_no_other_module_borrows_ctypes(source: str) -> None:
+    assert borrows_ctypes(source)
 
 
 @pytest.mark.parametrize(
