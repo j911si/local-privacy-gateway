@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import os
 import re
+import tempfile
 from pathlib import Path
 
 # SYSTEM, local Administrators, and Owner Rights (safe because the owner itself is checked)
@@ -39,6 +40,21 @@ def refuse_if_open(descriptor: int, path: Path) -> None:
         raise PermissionError(
             errno.EACCES, "other accounts can open this file, keep it in your profile", str(path)
         )
+
+
+def refuse_open_folder(folder: Path) -> None:
+    """On Windows raise when a new file in `folder` or a log already there is open to others.
+
+    Called before any work: a log refused only at its first write is refused too late.
+    """
+    if os.name != "nt":
+        return
+    folder.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=folder, prefix=".pgw-acl-") as probe:
+        refuse_if_open(probe.fileno(), Path(probe.name))
+    for log in folder.glob("*.jsonl"):
+        with log.open("rb") as handle:
+            refuse_if_open(handle.fileno(), log)
 
 
 # ctypes is imported inside the functions, so no other module can pick it up from this one
