@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import logging
@@ -17,7 +18,7 @@ from urllib.parse import parse_qsl, unquote
 
 import httpx
 from starlette.applications import Starlette
-from starlette.requests import Request
+from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
@@ -40,7 +41,9 @@ QUERY_NAMES = frozenset({"beta", "limit", "before_id", "after_id"})
 QUERY_VALUE_RE = re.compile(r"[A-Za-z0-9_.:-]{0,128}")
 CONTENT_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 AUTH_HEADER = "x-pgw-auth"
-MAX_BODY_BYTES = 32 * 1024 * 1024
+MAX_BODY_BYTES = ProxySettings.max_body_bytes
+RETRY_AFTER_S = "10"
+CLIENT_CLOSED = 499
 PROXY_METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS", "HEAD"]
 REQUEST_DROP_HEADERS = {
     "host",
@@ -104,6 +107,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     check_bind(settings)
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
     sessions: OrderedDict[str, Any] = OrderedDict()
+    slots = asyncio.Semaphore(settings.max_concurrent)
     trail = RequestAuditLog(audit_dir_for(settings))
     tool_trail = RequestAuditLog(audit_dir_for(settings), prefix=tool_policy.AUDIT_PREFIX)
     tool_policy.check_settings(
@@ -114,7 +118,9 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
         return JSONResponse({"status": "ok"})
 
     async def proxy(request: Request) -> Response:
-        return await _dispatch(request, settings, gateway, upstream, sessions, trail, tool_trail)
+        return await _dispatch(
+            request, settings, gateway, upstream, sessions, trail, tool_trail, slots
+        )
 
     app = Starlette(
         routes=[
@@ -170,14 +176,71 @@ async def _dispatch(
     sessions: OrderedDict[str, Any],
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
+    slots: asyncio.Semaphore,
 ) -> Response:
+    """Auth, size limit and admission; the request holds a slot until its upstream call starts."""
     if is_loopback(settings.listen_host) and not _host_allowed(request.headers.get("host", "")):
         return _error("privacy_gateway_forbidden", "host header is not loopback", 403)
     if not _authorized(request, settings):
         return _error("privacy_gateway_unauthorized", "missing or wrong auth token", 401)
-    raw = await request.body()
-    if len(raw) > MAX_BODY_BYTES:
-        return _error("privacy_gateway_too_large", "request body is too large", 413)
+    logged = _normal_path(request) or "-"
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > settings.max_body_bytes:
+        return _too_large(gateway, request, settings, trail, logged)
+    try:
+        await asyncio.wait_for(slots.acquire(), settings.admission_wait_s)
+    except TimeoutError:
+        response = _refused(
+            gateway, request, settings, trail, logged, "privacy_gateway_busy",
+            "too many requests in progress, retry later", 503,
+        )
+        response.headers["retry-after"] = RETRY_AFTER_S
+        return response
+    released = False
+
+    def release_slot() -> None:
+        nonlocal released
+        if not released:
+            released = True
+            slots.release()
+
+    try:
+        try:
+            raw = await _read_body(request, settings.max_body_bytes)
+        except ClientDisconnect:
+            return _disconnected(gateway, request, settings, trail, logged)
+        if raw is None:
+            return _too_large(gateway, request, settings, trail, logged)
+        return await _admitted(
+            request, raw, settings, gateway, client, sessions, trail, tool_trail, release_slot
+        )
+    finally:
+        release_slot()
+
+
+async def _read_body(request: Request, limit: int) -> bytes | None:
+    """The request body, or None as soon as it grows past `limit` bytes (chunked too)."""
+    chunks: list[bytes] = []
+    size = 0
+    async for chunk in request.stream():
+        size += len(chunk)
+        if size > limit:
+            return None
+        chunks.append(chunk)
+    return b"".join(chunks)
+
+
+async def _admitted(
+    request: Request,
+    raw: bytes,
+    settings: ProxySettings,
+    gateway: Any,
+    client: httpx.AsyncClient,
+    sessions: OrderedDict[str, Any],
+    trail: RequestAuditLog,
+    tool_trail: RequestAuditLog,
+    release_slot: Callable[[], None],
+) -> Response:
     path = _normal_path(request)
     if path is None:
         return _rejected(
@@ -224,7 +287,7 @@ async def _dispatch(
             if problem is not None:
                 return _malformed(gateway, settings, trail, path, problem)
             return await _transformed(
-                request, body, settings, gateway, client, sessions, trail, tool_trail
+                request, body, settings, gateway, client, sessions, trail, tool_trail, release_slot
             )
         if path not in settings.passthrough_paths:
             return _rejected(
@@ -235,6 +298,7 @@ async def _dispatch(
         return _rejected(
             gateway, request, settings, trail, path, "request must not carry a body"
         )
+    release_slot()
     return await _passthrough(request, raw, settings, client)
 
 
@@ -324,6 +388,7 @@ async def _transformed(
     sessions: OrderedDict[str, Any],
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
+    release_slot: Callable[[], None],
 ) -> Response:
     started = time.perf_counter()
     path = request.url.path
@@ -335,7 +400,7 @@ async def _transformed(
     try:
         response = await _forward(
             request, body, settings, gateway, client, session, label, trail, tool_trail,
-            started, release,
+            started, release, release_slot,
         )
     except BaseException:
         release()
@@ -357,6 +422,7 @@ async def _forward(
     tool_trail: RequestAuditLog,
     started: float,
     release: Callable[[], None],
+    release_slot: Callable[[], None],
 ) -> Response:
     """Pseudonymize, rescan, forward and restore one request; `release` ends a stream."""
     path = request.url.path
@@ -425,6 +491,14 @@ async def _forward(
     except UnicodeEncodeError:
         record("error", "ok", **outcome)
         return _unencodable_header()
+    release_slot()
+    if await request.is_disconnected():
+        _audit(
+            gateway, key, path, fields, session, "rejected", streaming, started, include_system
+        )
+        record("error", "ok", **outcome)
+        _warn_refused(CLIENT_CLOSED, path)
+        return _error("privacy_gateway_disconnected", "client closed the connection", CLIENT_CLOSED)
     try:
         response = await client.send(upstream_request, stream=True)
     except httpx.HTTPError as exc:
@@ -766,13 +840,53 @@ def _rejected(
     path: str,
     message: str,
     status: int = 422,
+    kind: str = "privacy_gateway_rejected",
 ) -> Response:
     """Refuse a request the proxy must not forward, without an upstream call."""
     path = short_path(path)
     started = time.perf_counter()
     _audit(gateway, "-", path, 0, None, "rejected", False, started, settings.transform_system)
     _record(trail, "-", path, False, started, "error", "ok", [], None)
-    return _error("privacy_gateway_rejected", message, status)
+    return _error(kind, message, status)
+
+
+def _refused(
+    gateway: Any,
+    request: Request,
+    settings: ProxySettings,
+    trail: RequestAuditLog,
+    path: str,
+    kind: str,
+    message: str,
+    status: int,
+) -> Response:
+    """A `_rejected` answer plus a value-free journal line, since the audit verdict is `error`."""
+    _warn_refused(status, path)
+    return _rejected(gateway, request, settings, trail, path, message, status, kind)
+
+
+def _warn_refused(status: int, path: str) -> None:
+    logging.getLogger("privacy_gateway_proxy").warning(
+        "refused %s on %s before the upstream call", status, short_path(path)
+    )
+
+
+def _too_large(
+    gateway: Any, request: Request, settings: ProxySettings, trail: RequestAuditLog, path: str
+) -> Response:
+    return _refused(
+        gateway, request, settings, trail, path, "privacy_gateway_too_large",
+        "request body is too large", 413,
+    )
+
+
+def _disconnected(
+    gateway: Any, request: Request, settings: ProxySettings, trail: RequestAuditLog, path: str
+) -> Response:
+    return _refused(
+        gateway, request, settings, trail, path, "privacy_gateway_disconnected",
+        "client closed the connection", CLIENT_CLOSED,
+    )
 
 
 def _malformed(
