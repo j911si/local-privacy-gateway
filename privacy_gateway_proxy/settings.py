@@ -32,6 +32,7 @@ UNCHECKED_FIELDS_ENV = "PGW_PROXY_UNCHECKED_FIELDS"
 UNCHECKED_BLOCK = "block"
 UNCHECKED_ALLOW = "allow"
 UNCHECKED_MODES = (UNCHECKED_BLOCK, UNCHECKED_ALLOW)
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 
 @dataclass
@@ -58,6 +59,9 @@ class ProxySettings:
     allow_unauthenticated: bool = False
     allow_public_bind: bool = False
     unchecked_fields: str = UNCHECKED_BLOCK
+    max_body_bytes: int = MAX_BODY_BYTES
+    max_concurrent: int = 4
+    admission_wait_s: float = 60.0
 
 
 def audit_dir_for(settings: ProxySettings, env: Mapping[str, str] | None = None) -> Path:
@@ -214,6 +218,17 @@ def load_settings(env: Mapping[str, str] | None = None, **overrides: object) -> 
     unchecked_fields = environment.get(UNCHECKED_FIELDS_ENV)
     if unchecked_fields is not None:
         values["unchecked_fields"] = unchecked_fields
+    for name, env_name, kind in (
+        ("max_body_bytes", "PGW_PROXY_MAX_BODY_BYTES", int),
+        ("max_concurrent", "PGW_PROXY_MAX_CONCURRENT", int),
+        ("admission_wait_s", "PGW_PROXY_ADMISSION_WAIT", float),
+    ):
+        raw = environment.get(env_name)
+        if raw is not None:
+            try:
+                values[name] = kind(raw)
+            except ValueError:
+                raise ConfigError(f"invalid {env_name}: {raw!r}") from None
     audit_dir = environment.get(AUDIT_DIR_ENV)
     if audit_dir:
         values["audit_dir"] = Path(audit_dir)
@@ -230,6 +245,10 @@ def load_settings(env: Mapping[str, str] | None = None, **overrides: object) -> 
     settings = ProxySettings(**values)  # type: ignore[arg-type]
     if not math.isfinite(settings.rescan_budget_s) or settings.rescan_budget_s <= 0:
         raise ConfigError("rescan budget must be a finite number of seconds above zero")
+    if settings.max_body_bytes <= 0 or settings.max_concurrent <= 0:
+        raise ConfigError("PGW_PROXY_MAX_BODY_BYTES and PGW_PROXY_MAX_CONCURRENT must be above zero")
+    if not math.isfinite(settings.admission_wait_s) or settings.admission_wait_s <= 0:
+        raise ConfigError("PGW_PROXY_ADMISSION_WAIT must be a finite number of seconds above zero")
     for path in settings.passthrough_paths:
         if not is_normal_path(path):
             raise ConfigError(f"passthrough path is not a normal absolute path: {path!r}")
