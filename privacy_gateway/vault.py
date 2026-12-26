@@ -20,7 +20,7 @@ from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from .model import SessionInfo, VaultEntry, VaultError
 from .tokens import NUMBERED_TOKEN
-from .windows_acl import open_to_others
+from .windows_acl import refuse_if_open
 
 KEY_SIZE = 32
 NONCE_SIZE = 12
@@ -102,6 +102,10 @@ def _restrict(db_path: Path) -> None:
         side = Path(f"{db_path}{suffix}")
         if side.exists():
             os.chmod(side, 0o600)
+            # Windows only: on POSIX closing a second descriptor would drop SQLite's file locks
+            if os.name == "nt":
+                with side.open("rb") as handle:
+                    refuse_if_open(handle.fileno(), side)
 
 
 def load_or_create_key(path: Path) -> bytes:
@@ -110,8 +114,9 @@ def load_or_create_key(path: Path) -> bytes:
     if path.exists():
         descriptor = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
         try:
-            # Windows always reports 0o666/0o444, so the ACL is checked there
-            if open_to_others(path) if os.name == "nt" else os.fstat(descriptor).st_mode & 0o077:
+            refuse_if_open(descriptor, path)
+            # Windows always reports 0o666/0o444, its ACL was checked above
+            if os.name != "nt" and os.fstat(descriptor).st_mode & 0o077:
                 raise VaultError(f"key file permissions are too permissive: {path}")
             key = os.read(descriptor, KEY_SIZE + 1)
         finally:
@@ -123,19 +128,13 @@ def load_or_create_key(path: Path) -> bytes:
     key = secrets.token_bytes(KEY_SIZE)
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
     try:
-        try:
-            broad = os.name == "nt" and open_to_others(path)
-            if not broad:
-                os.write(descriptor, key)
-        finally:
-            os.close(descriptor)
+        with os.fdopen(descriptor, "wb") as handle:
+            refuse_if_open(descriptor, path)
+            handle.write(key)
     except OSError:
         # no empty key file may stay behind, it would block every later start
         path.unlink(missing_ok=True)
         raise
-    if broad:
-        path.unlink()
-        raise VaultError(f"other users can read files here, keep the key in your profile: {path}")
     print(f"privacy-gateway: new vault key created at {path}", file=sys.stderr)
     return key
 

@@ -9,6 +9,8 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from .windows_acl import refuse_if_open
+
 DAILY_FILE = re.compile(r"^audit-(\d{4}-\d{2}-\d{2})\.jsonl$")
 RETENTION_DAYS = 180
 RECORD_VERSION = 2
@@ -105,6 +107,7 @@ class AuditLog:
         if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
             os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+            refuse_if_open(descriptor, self._path)
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
@@ -138,6 +141,7 @@ class RequestAuditLog:
         if hasattr(os, "fchmod"):
             os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+            refuse_if_open(descriptor, path)
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         return path
 
