@@ -19,4 +19,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --group proxy
       - run: uv run ruff check .
+      # first on its own: a broken permission check shows within a minute
+      - if: runner.os == 'Windows'
+        run: uv run pytest -q -rs tests/unit/test_windows_acl.py tests/integration/test_no_network.py
       - run: uv run pytest -q -rs

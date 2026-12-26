@@ -104,16 +104,17 @@ CTYPES_IMPORTS = {
 CTYPES_ATTRIBUTES = frozenset(
     {
         "ctypes.WinDLL", "ctypes.byref", "ctypes.c_ulong", "ctypes.c_void_p",
-        "ctypes.c_void_p.from_buffer", "ctypes.create_string_buffer", "ctypes.get_last_error",
+        "ctypes.c_void_p.from_buffer", "ctypes.create_string_buffer", "ctypes.create_unicode_buffer", "ctypes.get_last_error",
         "ctypes.wstring_at", "msvcrt.get_osfhandle",
         "advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW",
         "advapi32.ConvertSidToStringSidW", "advapi32.GetSecurityInfo",
         "advapi32.GetTokenInformation", "advapi32.OpenProcessToken",
-        "kernel32.CloseHandle", "kernel32.LocalFree",
+        "kernel32.CloseHandle", "kernel32.LocalFree", "kernel32.GetFinalPathNameByHandleW",
+        "kernel32.GetDriveTypeW", "buffer.value",
         "errno.EACCES", "os.name", "os.path", "os.path.islink", "re.compile",
         "tempfile.NamedTemporaryFile", "probe.fileno", "probe.name", "handle.fileno",
-        "folder.mkdir", "folder.glob", "log.open",
-        "_ALLOWED.findall", "_SDDL.fullmatch", "match.group", "user.endswith",
+        "folder.mkdir", "log.exists", "log.open",
+        "_ALLOWED.findall", "_LOCAL_PATH.fullmatch", "local.group", "_SDDL.fullmatch", "match.group", "user.endswith",
     }
 )  # fmt: skip
 CTYPES_BUILTINS = frozenset(

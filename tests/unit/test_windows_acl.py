@@ -148,13 +148,18 @@ def test_the_proxy_checks_every_log_folder_at_the_start(
     from privacy_gateway import Gateway
     from privacy_gateway_proxy import server
 
-    checked: list[Path] = []
-    monkeypatch.setattr(server, "refuse_open_folder", checked.append)
+    checked: list[tuple[Path, list[Path]]] = []
+    monkeypatch.setattr(
+        server, "refuse_open_folder", lambda folder, *logs: checked.append((folder, list(logs)))
+    )
+    old = tmp_path / "requests" / "audit-2026-01-02.jsonl"
+    old.parent.mkdir()
+    old.touch()
     settings = ProxySettings(audit_dir=tmp_path / "requests", debug_dir=tmp_path / "dumps")
     with Gateway() as gateway:
         server.create_app(settings, gateway)
-        core = Path(gateway.config.audit.path).parent
-    assert checked == [tmp_path / "requests", core, tmp_path / "dumps"]
+        core = Path(gateway.config.audit.path)
+    assert checked == [(old.parent, [old]), (core.parent, [core]), (tmp_path / "dumps", [])]
 
 
 @windows_only
@@ -174,6 +179,98 @@ def test_the_proxy_does_not_start_with_an_open_log_folder(folder: Path) -> None:
         with pytest.raises(PermissionError):
             server.create_app(settings, gateway)
     assert list(folder.iterdir()) == []
+
+
+@windows_only
+def test_an_open_core_log_is_found_under_any_name(
+    folder: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from privacy_gateway import Gateway
+    from privacy_gateway_proxy import server
+
+    log = folder / "events.log"
+    log.touch()
+    icacls(log, "/grant", "*S-1-5-11:R")
+    monkeypatch.setenv("PGW_AUDIT_LOG", str(log))
+    with Gateway() as gateway:
+        assert Path(gateway.config.audit.path) == log
+        with pytest.raises(PermissionError, match="other accounts"):
+            server.create_app(ProxySettings(audit_dir=folder / "requests"), gateway)
+
+
+@pytest.fixture(params=["share", "mapped drive", "link to a share"])
+def remote(folder: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
+    """`folder`, private and on this machine, reached over the network."""
+    share, rest = f"\\\\localhost\\{folder.drive[0]}$", folder.relative_to(folder.anchor)
+    unc = Path(f"{share}\\{rest}")
+    assert unc.is_dir()
+    if request.param == "share":
+        yield unc
+    elif request.param == "mapped drive":
+        subprocess.run(["net", "use", "Q:", share], check=True, capture_output=True)
+        yield Path("Q:\\") / rest
+        subprocess.run(["net", "use", "Q:", "/delete", "/y"], check=True, capture_output=True)
+    else:
+        link = folder.parent / f"{folder.name}-link"
+        link.symlink_to(unc, target_is_directory=True)
+        yield link
+        link.rmdir()
+
+
+@windows_only
+@pytest.mark.parametrize("use", WRITERS)
+def test_a_network_location_is_refused(remote: Path, use: Callable[[Path], Path]) -> None:
+    with pytest.raises((PermissionError, ConfigError), match="not on a local drive"):
+        use(remote)
+    left = [path for path in remote.iterdir() if path.name != "token"]
+    assert all(path.stat().st_size == 0 for path in left)
+
+
+@windows_only
+def test_a_vault_or_proxy_log_on_the_network_is_refused(remote: Path, folder: Path) -> None:
+    from privacy_gateway import Gateway
+    from privacy_gateway_proxy import server
+
+    with pytest.raises(PermissionError, match="not on a local drive"):
+        Vault(remote / "vault.db", _vault_key(folder))
+    with Gateway() as gateway:
+        for settings in (
+            ProxySettings(audit_dir=remote),
+            ProxySettings(audit_dir=folder / "requests", debug_dir=remote),
+        ):
+            with pytest.raises(PermissionError, match="not on a local drive"):
+                server.create_app(settings, gateway)
+    assert [path.name for path in folder.iterdir()] == ["requests"]
+
+
+@pytest.mark.parametrize(
+    ("final", "drive_type", "accepted"),
+    [
+        ("\\\\?\\C:\\Users\\x\\vault.key", 3, True),
+        ("\\\\?\\E:\\vault.key", 2, True),
+        ("\\\\?\\Z:\\vault.key", 4, False),
+        ("\\\\?\\Z:\\vault.key", 0, False),
+        ("\\\\?\\Z:\\vault.key", 1, False),
+        ("\\\\?\\UNC\\server\\share\\vault.key", 3, False),
+        ("\\\\?\\Volume{1}\\vault.key", 3, False),
+        ("\\\\server\\share\\vault.key", 3, False),
+        ("", 3, False),
+    ],
+)
+def test_only_a_known_local_drive_is_accepted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, final: str, drive_type: int, accepted: bool
+) -> None:
+    with (tmp_path / "file").open("wb") as handle, monkeypatch.context() as patch:
+        patch.setattr(windows_acl, "_final_path", lambda descriptor: final)
+        patch.setattr(windows_acl, "_drive_type", lambda root: drive_type)
+        patch.setattr(windows_acl, "_file_sddl", lambda descriptor: f"O:{USER}D:")
+        patch.setattr(windows_acl, "_user_sid", lambda: USER)
+        patch.setattr(windows_acl.os, "name", "nt")
+        if accepted:
+            refuse_if_open(handle.fileno(), tmp_path / "file")
+        else:
+            with pytest.raises(PermissionError, match="not on a local drive"):
+                refuse_if_open(handle.fileno(), tmp_path / "file")
 
 
 @windows_only
@@ -240,7 +337,7 @@ def test_the_system_drive_outside_the_profile_is_checked() -> None:
         shutil.rmtree(root)
 
 
-@pytest.mark.parametrize("reader", ["_file_sddl", "_user_sid"])
+@pytest.mark.parametrize("reader", ["_final_path", "_drive_type", "_file_sddl", "_user_sid"])
 def test_an_unreadable_acl_refuses_access(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reader: str
 ) -> None:
@@ -248,6 +345,8 @@ def test_an_unreadable_acl_refuses_access(
         raise OSError(5, "cannot read the file permissions")
 
     with (tmp_path / "file").open("wb") as handle, monkeypatch.context() as patch:
+        patch.setattr(windows_acl, "_final_path", lambda descriptor: "\\\\?\\C:\\file")
+        patch.setattr(windows_acl, "_drive_type", lambda root: 3)
         patch.setattr(windows_acl, "_file_sddl", lambda descriptor: f"O:{USER}D:")
         patch.setattr(windows_acl, "_user_sid", lambda: USER)
         patch.setattr(windows_acl.os, "name", "nt")

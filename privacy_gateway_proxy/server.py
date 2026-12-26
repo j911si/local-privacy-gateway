@@ -138,10 +138,12 @@ def _refuse_open_folders(settings: ProxySettings, gateway: Any) -> None:
     """Windows: stop the start, a log refused at its first write is refused after the request."""
     audit = getattr(getattr(gateway, "config", None), "audit", None)
     core_log = getattr(audit, "path", None)
-    folders = [audit_dir_for(settings), core_log and Path(core_log).parent, settings.debug_dir]
-    for folder in folders:
-        if folder is not None:
-            refuse_open_folder(Path(folder))
+    requests = Path(audit_dir_for(settings))
+    refuse_open_folder(requests, *requests.glob("*.jsonl"))
+    if core_log is not None:
+        refuse_open_folder(Path(core_log).parent, Path(core_log))
+    if settings.debug_dir is not None:
+        refuse_open_folder(settings.debug_dir)
 
 
 class _QueryRedactingFilter(logging.Filter):
