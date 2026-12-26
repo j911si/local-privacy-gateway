@@ -22,9 +22,8 @@ between Claude Code (or any Anthropic SDK client) and `api.anthropic.com`.
   the gateway changed, nothing is sent.
 - **Traceable.** Each proxy request leaves a log line with classes and counts, never values.
 
-The gateway finds what its rules describe. It does not find
-names in lower case, unusual formats or free prose about a person, and images and PDFs pass
-unchanged. This is pseudonymization, not anonymization, and using it does not make a workflow
+The gateway finds what its rules describe. It does not find names in lower case, unusual formats or
+free prose about a person, and images and PDFs pass unchanged. This is pseudonymization, not anonymization, and using it does not make a workflow
 compliant with GDPR or any other law. Read the [known limits](#known-limits) first.
 
 | | |
@@ -349,28 +348,28 @@ stored token is lost.
 ### Where private files may be
 
 The vault, its key, the proxy auth token file, the audit logs and debug dumps have to be on a local
-disk of this machine. The defaults above are, on a normal installation. Elsewhere the gateway refuses
-them and the proxy does not start. Except for network drives on
-[Windows](#windows), this happens before anything is created or read.
+disk of this machine. On a normal installation the defaults above are. Elsewhere the gateway refuses
+them and the proxy does not start. Except for network drives on [Windows](#windows), this happens
+before anything is created or read.
 
 - **Cloud-synced folders** (all systems). Recognized are the default folder names of OneDrive,
   Dropbox, Google Drive, iCloud Drive, Nextcloud and ownCloud, everything below
   `~/Library/CloudStorage` and `~/Library/Mobile Documents` on macOS, the folders in the `OneDrive*`
   variables, and folders with a Dropbox or Syncthing marker.
 - **Network drives.** On Linux only known local file system types are accepted, so NFS, SMB, SSHFS
-  and unknown types are refused. On macOS only the startup disk is accepted. That refuses
-  external disks too, because the file system type cannot be read there. For Windows
-  see [below](#windows).
+  and unknown types are refused. On macOS only the startup disk is accepted, because the
+  file system type cannot be read there. External disks are therefore refused too. For Windows see
+  [below](#windows).
 - **Not recognized:** other sync clients, renamed folders without such a marker, macOS Desktop and
   Documents synced by iCloud, backup software, and on Linux network block devices (iSCSI, NBD) or an
-  overlay on top of a network share. Keep the
-  defaults if you are not sure.
+  overlay on top of a network share. Keep the defaults if you are not sure.
 
 Files written with `--out` or `--session-file` are not covered by this check.
 
 ### Windows
 
-The library, the `pgw` CLI and `pgw-proxy serve` run on Windows since 0.2.1. `~` is `%USERPROFILE%`, so the paths above end up below `C:\Users\<name>\`.
+The library, the `pgw` CLI and `pgw-proxy serve` run on Windows since 0.2.1. `~` is
+`%USERPROFILE%`, so the paths above end up below `C:\Users\<name>\`.
 
 What protects the key differs from macOS and Linux:
 
