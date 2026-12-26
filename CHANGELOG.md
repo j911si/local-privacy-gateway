@@ -9,9 +9,11 @@ All notable changes to this project are documented in this file. The format foll
 Planned as 0.2.1. Lines marked TODO describe work in progress; they are not results.
 
 ### Added
-- TODO (PR #5, PLUCNT): Windows support. Not merged yet.
-- TODO: Windows CI job (`windows-latest`) that checks the effective ACLs of the vault key file and
-  the proxy auth token file. Required before PR #5 is merged.
+- Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). A vault key
+  or auth token file that broad groups such as Users can open is refused, as with the mode check on
+  POSIX.
+- CI job on `windows-latest` that also checks the effective ACLs of the key and token files, inside
+  and outside the user profile.
 - Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked
   body is read), `PGW_PROXY_MAX_CONCURRENT` (4 slots) and `PGW_PROXY_ADMISSION_WAIT` (60 s). New
   answers before any upstream call: 408 for a stalled body, 499 when the client has gone, 503
