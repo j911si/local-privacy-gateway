@@ -1,13 +1,13 @@
 # Installing the Local Privacy Gateway with a coding agent
 
-Copy the prompt below into a coding agent that can run shell commands in your home directory —
-Claude Code, Codex, Cursor or anything comparable — and let it run. It installs the gateway, runs
+Copy the prompt below into a coding agent that can run shell commands in your home directory
+(Claude Code, Codex, Cursor or anything comparable) and let it run. It installs the gateway, runs
 the test suite, creates the configuration, installs the background proxy as a launchd agent
 (macOS) or a systemd user unit (Linux), verifies it with local-only smoke tests, and appends one
 shell function to your shell profile.
 
 The prompt is self-contained: it states every default it needs, so the agent never has to stop and
-ask. Read it before you run it — it installs a background service and edits your shell profile.
+ask. Read it before you run it: it installs a background service and edits your shell profile.
 
 There are three prompts:
 
@@ -181,7 +181,7 @@ STEPS:
       sent").
     - Uninstall instructions: macOS `uv run pgw-proxy uninstall-launchd`; Linux
       `systemctl --user disable --now privacy-gateway.service` and delete the unit file; then
-      remove the block between the shell markers, delete the install directory, and — only if the
+      remove the block between the shell markers, delete the install directory, and (only if the
       user wants to discard every stored mapping, delete ~/.local/share/privacy-gateway,
       ~/.local/state/privacy-gateway and ~/.config/privacy-gateway.
     - Anything you skipped or that failed, stated plainly.
@@ -191,29 +191,29 @@ STEPS:
 
 ## What the agent will do
 
-1. **Prerequisites** — checks `git` and `uv`, installs `uv` via the official installer or Homebrew
+1. **Prerequisites**: checks `git` and `uv`, installs `uv` via the official installer or Homebrew
    if it is missing. `uv` supplies the Python 3.12+ interpreter, so no system Python is needed.
 2. **Clone** into `~/local-privacy-gateway` (or `$PGW_HOME`), or fast-forward an existing checkout.
 3. **Install** with `uv sync --group proxy`, which adds `starlette`, `uvicorn` and `httpx` on top of
    the core `cryptography` and `pyyaml`.
-4. **Test** with `uv run pytest -q`. A failure stops the installation — the agent is explicitly
+4. **Test** with `uv run pytest -q`. A failure stops the installation. The agent is explicitly
    told not to touch the tests.
-5. **Configure** — creates `~/.config/privacy-gateway` and `~/.local/share/privacy-gateway` with
+5. **Configure**: creates `~/.config/privacy-gateway` and `~/.local/share/privacy-gateway` with
    mode `0700`, a `config.yaml` with mode `0600` that wires up three empty dictionary files for
    customer names, internal domains and hostnames, and sets `restore.mode: lenient` so a
    placeholder the model invented cannot abort an answer. An existing `config.yaml` is left alone.
 6. **First run** on the bundled fixture, which creates the 32-byte vault key at
    `~/.config/privacy-gateway/vault.key` with mode `0600`. The agent verifies the mode but never
    reads the key.
-7. **Service** — `pgw-proxy install-launchd` on macOS (plist
+7. **Service**: `pgw-proxy install-launchd` on macOS (plist
    `~/Library/LaunchAgents/com.privacy-gateway.proxy.plist`, `RunAtLoad` and `KeepAlive`, logs in
    `~/Library/Logs/privacy-gateway/`), or a systemd user unit on Linux. API key and
    OAuth/subscription logins both work with the defaults, so it does not set
    `PGW_PROXY_TRANSFORM_SYSTEM`.
-8. **Verify** — `pgw-proxy status` plus three local calls: `/health` must return
+8. **Verify**: `pgw-proxy status` plus three local calls: `/health` must return
    `{"status":"ok"}`, a `POST /v1/messages` with a non-JSON body must return **400**, and the same
    call with `Host: evil.example` must return **403**. None of them reach Anthropic.
-9. **Shell function** — appends a `claude-private` function between
+9. **Shell function**: appends a `claude-private` function between
    `# >>> local-privacy-gateway >>>` markers, so it can be found and removed again. Nothing else in
    your shell profile is touched.
 

@@ -8,40 +8,36 @@ no dates. What exists today is described in the [README](README.md) and in the
 
 Positioning: international by design, local by policy, privacy by default.
 
-The version numbers after 0.2.0 are planning targets, not commitments.
+The version numbers after 0.2.1 are planning targets, not commitments.
 
 | Version | Focus |
 |---|---|
 | 0.2.0 | Public alpha: GitHub release, PyPI package |
-| 0.2.1 | Stability, resource limits, parallel requests, Windows support and large tool lists (see below) |
+| 0.2.1 | Windows support, resource limits, checks of where private files are, large tool lists |
+| 0.2.2 | Open points from 0.2.1 (see below) |
 | 0.3.0 | International detection and country packs |
 | 0.9.0 | Release candidate |
 | 1.0.0 | Stable, production-ready gateway |
 
-### 0.2.1: stability and resource limits
+### 0.2.2: open points from 0.2.1
 
-Committed for 0.2.1, without changing the proxy's architecture: a size limit for the text that
-is scanned, an admission limit that answers at once while a large scan runs, the upstream
-connect timeout measured only after detection, a check for a disconnected client before the
-request goes upstream, and a memory limit in the example service unit. Moving detection off the
-event loop follows after that.
+What 0.2.1 contains is in the [changelog](CHANGELOG.md). Under consideration for 0.2.2:
 
-Also planned for 0.2.1:
+- Tool descriptions: e-mail addresses and tax IDs in them refuse the whole request with 422. Whether
+  descriptions may be pseudonymized is not decided.
+- `search_result` blocks, `document` blocks with a `content` source, titles and metadata: values
+  outside the blocking classes go out in clear text there and are only reported.
+- An option to refuse requests with images and binary documents.
+- Windows: check the vault and its key for network drives and rights when the proxy starts, not only
+  in the first session.
+- macOS: read the file system type, so that a local external disk can be accepted.
 
-- Windows support (PR #5 by a contributor), merged only after a `windows-latest` CI job checks the
-  effective ACLs of the vault key file and the proxy auth token file.
-- Requests with large tool lists: the nil UUID in tool schemas no longer counts as a card number.
-  E-mail addresses and tax IDs in tool descriptions still refuse the whole request with 422; whether
-  descriptions may be pseudonymized is open and not part of 0.2.1.
-- Build dependencies pinned by hash in CI.
-
-### After 0.2.1
+### Later
 
 No version assigned yet.
 
 - PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
-  closed (design discussion in issue #6, concept in progress). Today images and PDFs pass
-  unchanged and unscanned.
+  closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.
 - German legal identifiers (court file numbers, tax numbers, commercial and land register),
   announced by a contributor in issue #1 as a separate PR with synthetic test data.
 - Known gaps inside the covered formats listed in [docs/COVERAGE.md](docs/COVERAGE.md#6-unsupported).
@@ -125,7 +121,7 @@ has the checklist.
 
 ### Coverage register from evidence
 
-[docs/COVERAGE.md](docs/COVERAGE.md) is maintained by hand for 0.2.0. The plan is to generate it
+[docs/COVERAGE.md](docs/COVERAGE.md) is maintained by hand. The plan is to generate it
 from recognizer metadata and test results: per entity type, country and language, the number of
 test cases, and precision, recall and false-positive rate measured separately on synthetic data.
 A row appears only when tests back it.
@@ -143,7 +139,7 @@ A row appears only when tests back it.
 
 - TLS between clients and a proxy on a private network, and per-client session separation.
 - Detection inside the proxy off the event loop, so one large request does not hold other
-  sessions (after the 0.2.1 limits).
+  sessions.
 
 ## Vision
 
