@@ -11,10 +11,12 @@ from pathlib import Path
 
 import pytest
 
+from privacy_gateway.model import VaultError
 from privacy_gateway.vault import load_or_create_key
+from privacy_gateway.windows_acl import sddl_is_broad
 from privacy_gateway_proxy.settings import ConfigError, _read_token_file
 
-pytestmark = pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
+windows_only = pytest.mark.skipif(os.name != "nt", reason="Windows ACLs")
 
 # Everyone, Anonymous, Interactive, Authenticated Users, BUILTIN\Users
 BROAD_SIDS = {"S-1-1-0", "S-1-5-7", "S-1-5-4", "S-1-5-11", "S-1-5-32-545"}
@@ -59,18 +61,43 @@ def outside_profile() -> Iterator[Path]:
     shutil.rmtree(root, ignore_errors=True)
 
 
+@pytest.mark.parametrize(
+    ("sddl", "broad"),
+    [
+        ("D:(A;ID;FA;;;SY)(A;ID;FA;;;BA)(A;ID;FA;;;S-1-5-21-1-2-3-1001)", False),
+        ("D:AI(A;ID;0x1301bf;;;AU)(A;ID;FA;;;SY)", True),
+        ("D:(A;ID;0x1200a9;;;BU)", True),
+        ("D:(D;;FA;;;WD)(A;;FA;;;SY)", False),
+        ('D:(XA;;FR;;;WD;(@User.Title=="x"))', True),
+        ("D:NO_ACCESS_CONTROL", True),
+        ("", True),
+    ],
+)
+def test_sddl_is_broad(sddl: str, broad: bool) -> None:
+    assert sddl_is_broad(sddl) is broad
+
+
+@windows_only
 def test_key_in_profile_is_private(tmp_path: Path) -> None:
     key = tmp_path / "vault.key"
     load_or_create_key(key)
     assert broad_readers(key) == []
 
 
-def test_key_outside_profile_is_private(outside_profile: Path) -> None:
+@windows_only
+def test_key_outside_profile_is_refused(outside_profile: Path) -> None:
     key = outside_profile / "keys" / "vault.key"
-    load_or_create_key(key)
-    assert broad_readers(key) == []
+    if not broad_readers(outside_profile):
+        pytest.skip("system drive ACL is not broad here, nothing to refuse")
+    with pytest.raises(VaultError):
+        load_or_create_key(key)
+    assert not key.exists()
+    key.write_bytes(bytes(32))
+    with pytest.raises(VaultError):
+        load_or_create_key(key)
 
 
+@windows_only
 def test_broad_token_file_is_refused(outside_profile: Path) -> None:
     token = outside_profile / "proxy-auth-token"
     token.write_text("synthetic-test-token\n", encoding="utf-8")
