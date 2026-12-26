@@ -12,6 +12,7 @@ from dataclasses import dataclass, field, fields
 from pathlib import Path
 
 from privacy_gateway.model import ConfigError
+from privacy_gateway.windows_acl import open_to_others
 from privacy_gateway_proxy.tool_policy import KEEP_TOKEN, ToolRule, check_settings, load_policy
 
 SESSION_STRATEGIES = ("metadata", "header", "single")
@@ -130,8 +131,8 @@ def is_normal_path(path: str) -> bool:
 def _read_token_file(path: Path) -> str:
     try:
         mode = path.stat().st_mode
-        # Windows always reports 0o666/0o444; there the profile ACLs protect the token
-        if os.name != "nt" and mode & (stat.S_IRWXG | stat.S_IRWXO):
+        # Windows always reports 0o666/0o444, so the ACL is checked there
+        if open_to_others(path) if os.name == "nt" else mode & (stat.S_IRWXG | stat.S_IRWXO):
             raise ConfigError(f"auth token file must not be accessible to group or others: {path}")
         token = path.read_text(encoding="utf-8").strip()
     except OSError as exc:

@@ -282,13 +282,14 @@ Python 3.12). `~` is `%USERPROFILE%`, so the paths above end up below `C:\Users\
 
 What protects the key differs from macOS and Linux:
 
-- **No mode check.** Windows has no POSIX file modes; `os.stat` reports `0o666` (or `0o444`) for
-  every file. The check that refuses a vault key or a `PGW_PROXY_AUTH_TOKEN_FILE` readable by
-  group or others is therefore skipped on Windows, and `0600`/`0700` above have no effect there.
-- **The profile ACLs protect it instead.** By default only the user, `SYSTEM` and the local
+- **An ACL check instead of the mode check.** Windows has no POSIX file modes, so `0600`/`0700`
+  above have no effect there. A vault key or a `PGW_PROXY_AUTH_TOKEN_FILE` whose ACL grants access
+  to a broad group (Everyone, Users, Authenticated Users, Domain Users and similar) is refused, and
+  a new key is not created in such a place. Access granted to a single other account is not noticed.
+- **The profile ACLs protect it.** By default only the user, `SYSTEM` and the local
   Administrators group can open files below `%USERPROFILE%`, and new files inherit that. Keep the
   vault, the key and the token file inside the profile: a key moved elsewhere (another drive, a
-  shared folder) gets that location's ACLs, and nothing checks them.
+  shared folder) gets that location's ACLs.
 - **Limits.** Local administrators and software running as an administrator or as `SYSTEM`
   (backup, endpoint agents) can read the key. Use BitLocker so a lost or stolen device does not
   expose it.
@@ -322,7 +323,7 @@ What protects the key differs from macOS and Linux:
 | `PGW_PROXY_RESCAN_BUDGET` | `10` | Seconds the rescan of one request may take; must be finite and above zero. Past it the request fails with 503 and nothing is sent. |
 | `PGW_PROXY_PASSTHROUGH_PATHS` | unset (empty) | Comma-separated exact paths that may receive `POST`/`PUT`/`PATCH`/`DELETE` and are forwarded unchanged. Every other such request outside `/v1/messages` and `/v1/messages/count_tokens` gets 422. |
 | `PGW_PROXY_AUTH_TOKEN` | unset | When set, every request except `GET /health` needs the header `x-pgw-auth` with this value, else 401. The header is never forwarded or logged. `install-launchd` refuses this variable; use the file variant. |
-| `PGW_PROXY_AUTH_TOKEN_FILE` | unset | Path to a file holding the token. The file must not be readable by group or others (mode `0600`), else the proxy does not start (not checked on Windows, see [Windows](#windows)). Cannot be combined with `PGW_PROXY_AUTH_TOKEN`. |
+| `PGW_PROXY_AUTH_TOKEN_FILE` | unset | Path to a file holding the token. The file must not be readable by group or others (mode `0600`), else the proxy does not start (on Windows its ACL is checked, see [Windows](#windows)). Cannot be combined with `PGW_PROXY_AUTH_TOKEN`. |
 | `PGW_PROXY_UNCHECKED_FIELDS` | `block` | What happens when the rescan finds something in a field the proxy does not transform (`tools`, `thinking`, an untransformed `system`, unknown fields and blocks): `block` refuses the request with 422 `privacy_gateway_leak` before anything is sent when the finding belongs to a [blocking class](#unchecked-fields-blocking-classes); other classes are only reported. `allow` forwards everything unchanged with `verdict: ok_with_unchecked_findings` and a warning at startup (**unsafe**: the found values go upstream in clear text). Any other value stops the start. |
 | `PGW_PROXY_ALLOW_UNAUTHENTICATED` | unset (off) | **Unsafe.** `1`/`true`/`yes`/`on` lets the proxy start on a non-loopback address without an auth token, with a warning in the startup log. Anyone who reaches the port and knows a session key gets that session's original values back. |
 | `PGW_PROXY_ALLOW_PUBLIC_BIND` | unset (off) | **Unsafe.** `1`/`true`/`yes`/`on` lets the proxy bind to a wildcard, public or link-local address or a host name, still only with an auth token. The proxy has no TLS: token, prompts with real values and restored answers cross the network as plain HTTP. The startup log warns. |
