@@ -6,6 +6,8 @@ from pathlib import Path
 
 import pytest
 
+from privacy_gateway import windows_acl
+
 PACKAGE_ROOT = Path(__file__).resolve().parents[2] / "privacy_gateway"
 FORBIDDEN = frozenset(
     {
@@ -28,6 +30,8 @@ FORBIDDEN = frozenset(
         "webbrowser",
         "subprocess",
         "ctypes",
+        "_ctypes",
+        "_socket",
         "asyncio",
         "privacy_gateway_proxy",
     }
@@ -174,6 +178,11 @@ def test_module_never_imports_the_network(path: Path) -> None:
         assert ctypes_use_is_bounded(source)
         return
     assert offending(source) == set()
+
+
+def test_ctypes_is_no_global_of_the_acl_reader() -> None:
+    """Else `refuse_if_open.__globals__` hands it to every module that imports the function."""
+    assert not {"ctypes", "msvcrt"} & set(vars(windows_acl))
 
 
 @pytest.mark.parametrize(
