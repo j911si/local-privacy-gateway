@@ -35,10 +35,10 @@ def refuse_remote_location(path: Path) -> None:
     """
     real = Path(os.path.realpath(path))
     if _in_cloud_folder(real):
-        raise PermissionError(errno.EACCES, "cloud-synced folders are refused", str(path))
+        raise PermissionError(errno.EACCES, "cloud-synced folders are refused, choose a local folder", str(path))
     if not _on_local_disk(real):
         raise PermissionError(
-            errno.EACCES, "not on a local drive, network locations are refused", str(path)
+            errno.EACCES, "not on a local drive or not verifiable, choose a local folder", str(path)
         )
 
 

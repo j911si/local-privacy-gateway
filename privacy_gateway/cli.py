@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 from privacy_gateway.api import Gateway
+from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import LeakageError, PrivacyGatewayError, SummaryReport
 from privacy_gateway.windows_acl import refuse_if_open
 
@@ -182,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     """Run one command and return its process exit code."""
     args = _build_parser().parse_args(argv)
     try:
+        # before anything is read, restored or written, so a refused path leaves nothing behind
+        for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
+            if target is not None:
+                refuse_remote_location(target)
         return COMMANDS[args.command](args)
     except PrivacyGatewayError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -128,10 +128,9 @@ def test_nothing_is_created_in_a_cloud_folder(
     assert list(tmp_path.iterdir()) == []
 
 
-@pytest.mark.posix_only
 def test_a_link_into_a_cloud_folder_is_refused(tmp_path: Path) -> None:
     (tmp_path / "Dropbox").mkdir()
-    (tmp_path / "private").symlink_to(tmp_path / "Dropbox")
+    (tmp_path / "private").symlink_to(tmp_path / "Dropbox", target_is_directory=True)
     with pytest.raises(PermissionError, match="cloud-synced"):
         load_or_create_key(tmp_path / "private" / "vault.key")
     assert list((tmp_path / "Dropbox").iterdir()) == []
@@ -153,4 +152,45 @@ def test_the_proxy_does_not_start(
     )
     with Gateway() as gateway, pytest.raises(PermissionError, match="cloud-synced"):
         server.create_app(settings, gateway)
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize("option", ["--out", "--session-file"])
+@pytest.mark.parametrize("existing", [False, True])
+def test_the_cli_writes_nothing_into_a_cloud_folder(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], option: str, existing: bool
+) -> None:
+    from privacy_gateway.cli import main
+
+    source = tmp_path / "in.txt"
+    source.write_text("IBAN DE89370400440532013000", encoding="utf-8")
+    cloud = tmp_path / "Dropbox"
+    cloud.mkdir()
+    target = cloud / "file.txt"
+    if existing:
+        target.write_text("kept", encoding="utf-8")
+    other = "--session-file" if option == "--out" else "--out"
+    local = tmp_path / "local.txt"
+
+    assert main(["pseudonymize", str(source), option, str(target), other, str(local)]) == 1
+    assert "cloud-synced folders are refused, choose a local folder" in capsys.readouterr().err
+    assert not local.exists()
+    assert [path.read_text(encoding="utf-8") for path in cloud.iterdir()] == ["kept"] * existing
+
+
+@pytest.mark.parametrize("folder", ["OneDrive", "share"])
+def test_restore_does_not_open_the_vault_for_a_refused_target(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    folder: str,
+) -> None:
+    from privacy_gateway import cli
+
+    monkeypatch.setattr(cli, "Gateway", lambda *_: pytest.fail("vault opened"))
+    if folder == "share":
+        monkeypatch.setattr(locations, "_on_local_disk", lambda real: False)
+    target = tmp_path / folder / "clear.txt"
+    assert cli.main(["restore", "in.txt", "--session", "s", "--out", str(target)]) == 1
+    assert "choose a local folder" in capsys.readouterr().err
     assert list(tmp_path.iterdir()) == []

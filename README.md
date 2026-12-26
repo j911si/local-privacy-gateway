@@ -30,7 +30,7 @@ compliant with GDPR or any other law. Read the [known limits](#known-limits) fir
 |---|---|
 | Status | Alpha, version 0.2.1 |
 | Python | 3.12 or newer |
-| Systems | macOS and Linux. Windows is new in 0.2.1 and still in acceptance testing ([differences](#windows)) |
+| Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
 | Languages | Global formats everywhere; names, addresses and labels in German and English |
 | Provider | Library and CLI: any. Proxy: Anthropic Messages API |
 | License | MIT |
@@ -347,24 +347,25 @@ stored token is lost.
 
 ### Where private files may be
 
-The vault, its key, the proxy auth token file, the audit logs and debug dumps have to be on a local
-disk of this machine. On a normal installation the defaults above are. Elsewhere the gateway refuses
-them and the proxy does not start. Except for network drives on [Windows](#windows), this happens
-before anything is created or read.
+The vault, its key, the proxy auth token file, the audit logs, debug dumps and files written with
+`--out` or `--session-file` have to be on a local disk of this machine. On a normal installation the
+defaults above are. Elsewhere the gateway refuses them with an error, and the proxy does not start.
+Existing files are not moved or deleted. Except for network drives on [Windows](#windows), this
+happens before anything is created or read.
 
 - **Cloud-synced folders** (all systems). Recognized are the default folder names of OneDrive,
   Dropbox, Google Drive, iCloud Drive, Nextcloud and ownCloud, everything below
   `~/Library/CloudStorage` and `~/Library/Mobile Documents` on macOS, the folders in the `OneDrive*`
   variables, and folders with a Dropbox or Syncthing marker.
 - **Network drives.** On Linux only known local file system types are accepted, so NFS, SMB, SSHFS
-  and unknown types are refused. On macOS only the startup disk is accepted, because the
-  file system type cannot be read there. External disks are therefore refused too. For Windows see
-  [below](#windows).
+  and unknown types are refused. On macOS only the startup disk is accepted, because the file system
+  type cannot be read there. External disks and mounted disk images are therefore refused too, even
+  when they are local. For Windows see [below](#windows).
 - **Not recognized:** other sync clients, renamed folders without such a marker, macOS Desktop and
   Documents synced by iCloud, backup software, and on Linux network block devices (iSCSI, NBD) or an
   overlay on top of a network share. Keep the defaults if you are not sure.
 
-Files written with `--out` or `--session-file` are not covered by this check.
+A shell redirect (`pgw restore ... > file`) is not checked, because the shell opens the file.
 
 ### Windows
 

@@ -4,7 +4,7 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.2.1 (not released yet)
+## 0.2.1
 
 ### Added
 - Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). The
@@ -13,11 +13,11 @@ All notable changes to this project are documented in this file. The format foll
   they are on a network share, a mapped network drive or a location Windows cannot name.
 - CI job on `windows-latest` that also checks these ACLs on real files, inside and outside the user
   profile.
-- The vault, its key, the auth token file, audit logs and debug dumps are refused in known
-  cloud-synced folders (all systems) and on network mounts (Linux: every file system type not known
-  to be local; macOS: everything outside the startup disk, external disks included). **If your files are at
-  such a place, the proxy no longer starts: move them to a local disk first.** The README lists what
-  is not recognized.
+- The vault, its key, the auth token file, audit logs, debug dumps and files written with `--out` or
+  `--session-file` are refused in known cloud-synced folders (all systems) and on network mounts
+  (Linux: every file system type not known to be local; macOS: everything outside the startup disk,
+  external disks included). **If your files are at such a place, the proxy no longer starts: move
+  them to a local disk first.** The README lists what is not recognized.
 - Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked
   body is read), `PGW_PROXY_MAX_CONCURRENT` (4 slots) and `PGW_PROXY_ADMISSION_WAIT` (60 s). New
   answers before any upstream call: 408 for a stalled body, 499 when the client has gone, 503
