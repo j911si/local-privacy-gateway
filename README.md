@@ -290,10 +290,13 @@ What protects the key differs from macOS and Linux:
   `PGW_PROXY_AUTH_TOKEN_FILE`, the audit logs, debug dumps and files written with `--out` or
   `--session-file`; nothing is written into a refused file. The proxy checks its log folders and
   the vault folder before it uses them, and does not start when a log folder is open to others.
+- **Local drives only.** The same files are refused on a network share, on a mapped network drive
+  and wherever Windows cannot name a local drive. The check follows links to the real location. It
+  runs on the opened file, so Windows does contact the server, and an empty file can stay there.
 - **The profile ACLs protect it.** By default only the user, `SYSTEM` and the local
   Administrators group can open files below `%USERPROFILE%`, and new files inherit that. Keep the
-  vault, the key and the token file inside the profile: a key moved elsewhere (another drive, a
-  shared folder) gets that location's ACLs.
+  vault, the key and the token file inside the profile: a key moved to another local drive gets that
+  location's ACLs.
 - **Limits.** Local administrators and software running as an administrator or as `SYSTEM`
   (backup, endpoint agents) can read the key. Use BitLocker so a lost or stolen device does not
   expose it.

@@ -9,7 +9,8 @@ All notable changes to this project are documented in this file. The format foll
 ### Added
 - Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). The
   vault, its key, the auth token file, audit logs, debug dumps and CLI output files are refused when
-  their ACL lets in anyone but the user, `SYSTEM` and Administrators, or cannot be read.
+  their ACL lets in anyone but the user, `SYSTEM` and Administrators, or cannot be read, and when
+  they are on a network share, a mapped network drive or a location Windows cannot name.
 - CI job on `windows-latest` that also checks these ACLs on real files, inside and outside the user
   profile.
 - Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked

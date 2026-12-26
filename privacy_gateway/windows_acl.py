@@ -1,4 +1,4 @@
-"""Windows counterpart of the 0600 file mode: only this account may open a private file."""
+"""Windows counterpart of the 0600 file mode: private files are local and only this account's."""
 
 from __future__ import annotations
 
@@ -14,6 +14,9 @@ _SID = r"(?:S-[0-9-]+|[A-Z]{2})"
 # plain allow and deny entries only: any other entry type or an unknown DACL form does not match
 _SDDL = re.compile(rf"O:({_SID})D:[A-Z]*((?:\((?:A|D);[A-Z]*;[^;()]*;;;{_SID}\))*)")
 _ALLOWED = re.compile(rf"\(A;[^()]*;({_SID})\)")
+# Windows resolves links, junctions, SUBST and mapped drives; a share ends up as \\?\UNC\server
+_LOCAL_PATH = re.compile(r"(?s)\\\\\?\\([A-Za-z]:\\).*")
+_LOCAL_DRIVES = frozenset({2, 3, 6})  # removable, fixed, RAM disk; not unknown, remote or CD
 _SE_FILE_OBJECT = 1
 _OWNER_AND_DACL = 1 | 4
 _TOKEN_QUERY = 8
@@ -31,19 +34,24 @@ def sddl_is_private(sddl: str, user: str) -> bool:
 
 
 def refuse_if_open(descriptor: int, path: Path) -> None:
-    """On Windows raise when another account can open the file or its ACL cannot be read."""
+    """On Windows raise unless the file is on a local drive and closed to other accounts."""
     if os.name != "nt":
         return
     if os.path.islink(path):
         raise PermissionError(errno.EACCES, "a symbolic link is refused", str(path))
+    local = _LOCAL_PATH.fullmatch(_final_path(descriptor))
+    if local is None or _drive_type(local.group(1)) not in _LOCAL_DRIVES:
+        raise PermissionError(
+            errno.EACCES, "not on a local drive, network locations are refused", str(path)
+        )
     if not sddl_is_private(_file_sddl(descriptor), _user_sid()):
         raise PermissionError(
             errno.EACCES, "other accounts can open this file, keep it in your profile", str(path)
         )
 
 
-def refuse_open_folder(folder: Path) -> None:
-    """On Windows raise when a new file in `folder` or a log already there is open to others.
+def refuse_open_folder(folder: Path, *logs: Path) -> None:
+    """On Windows raise when a new file in `folder` or one of the existing `logs` is refused.
 
     Called before any work: a log refused only at its first write is refused too late.
     """
@@ -52,9 +60,10 @@ def refuse_open_folder(folder: Path) -> None:
     folder.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=folder, prefix=".pgw-acl-") as probe:
         refuse_if_open(probe.fileno(), Path(probe.name))
-    for log in folder.glob("*.jsonl"):
-        with log.open("rb") as handle:
-            refuse_if_open(handle.fileno(), log)
+    for log in logs:
+        if log.exists():
+            with log.open("rb") as handle:
+                refuse_if_open(handle.fileno(), log)
 
 
 # ctypes is imported inside the functions, so no other module can pick it up from this one
@@ -66,6 +75,26 @@ def _checked(succeeded: int) -> None:
     if not succeeded:
         error = ctypes.get_last_error()  # type: ignore[attr-defined]
         raise OSError(error, "cannot read the file permissions")
+
+
+def _final_path(descriptor: int) -> str:
+    """Where the opened file really is, with a drive letter or as a network path."""
+    import ctypes
+    import msvcrt
+
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    handle = ctypes.c_void_p(msvcrt.get_osfhandle(descriptor))  # type: ignore[attr-defined]
+    # 32768 characters hold the longest Windows path; a longer one would stay empty and is refused
+    buffer = ctypes.create_unicode_buffer(32768)
+    _checked(kernel32.GetFinalPathNameByHandleW(handle, buffer, 32768, 0))
+    return buffer.value
+
+
+def _drive_type(root: str) -> int:
+    import ctypes
+
+    kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]
+    return kernel32.GetDriveTypeW(root)
 
 
 def _file_sddl(descriptor: int) -> str:
