@@ -68,6 +68,10 @@ RestrictRealtime=yes
 RestrictSUIDSGID=yes
 RestrictNamespaces=yes
 SystemCallArchitectures=native
+# Memory cap. A request with 1 MiB of prose peaked at about 55 MiB resident on the development
+# machine. 2G is an example, not measured for bodies near PGW_PROXY_MAX_BODY_BYTES; above the
+# cap systemd kills the service and Restart=on-failure starts it again.
+# MemoryMax=2G
 
 [Install]
 WantedBy=default.target

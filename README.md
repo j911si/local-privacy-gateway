@@ -292,6 +292,9 @@ stored token is lost.
 | `PGW_PROXY_PLACEHOLDER_NOTICE` | `1` | `0`/`false`/`no`/`off` suppresses the short notice that explains the placeholder format to the model. |
 | `PGW_PROXY_DEBUG_DIR` | unset | Directory for one JSON dump per transformed request (mode `0600` in a `0700` directory). Contains the **pseudonymized** body. |
 | `PGW_PROXY_RESCAN_BUDGET` | `10` | Seconds the rescan of one request may take; must be finite and above zero. Past it the request fails with 503 and nothing is sent. |
+| `PGW_PROXY_MAX_BODY_BYTES` | `33554432` (32 MiB) | Largest request body the proxy reads, see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may be read and checked at the same time, see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_ADMISSION_WAIT` | `60` | Seconds a request waits for a free slot before it gets 503; finite and above zero. |
 | `PGW_PROXY_PASSTHROUGH_PATHS` | unset (empty) | Comma-separated exact paths that may receive `POST`/`PUT`/`PATCH`/`DELETE` and are forwarded unchanged. Every other such request outside `/v1/messages` and `/v1/messages/count_tokens` gets 422. |
 | `PGW_PROXY_AUTH_TOKEN` | unset | When set, every request except `GET /health` needs the header `x-pgw-auth` with this value, else 401. The header is never forwarded or logged. `install-launchd` refuses this variable; use the file variant. |
 | `PGW_PROXY_AUTH_TOKEN_FILE` | unset | Path to a file holding the token. The file must not be readable by group or others (mode `0600`), else the proxy does not start. Cannot be combined with `PGW_PROXY_AUTH_TOKEN`. |
@@ -1021,12 +1024,34 @@ Limits of this setup:
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
 | 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream. |
 | 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. |
-| 413 | `privacy_gateway_too_large` | Request body larger than 32 MiB. |
+| 413 | `privacy_gateway_too_large` | Request body larger than `PGW_PROXY_MAX_BODY_BYTES` (32 MiB). Nothing is sent upstream. |
 | 422 | `privacy_gateway_rejected` | `POST` to `/v1/messages…` that cannot be transformed: `Content-Encoding` set, or a sub-path such as `/v1/messages/batches`. Also any `POST`/`PUT`/`PATCH`/`DELETE` to another path not listed in `PGW_PROXY_PASSTHROUGH_PATHS`, and a `GET`/`HEAD`/`OPTIONS` with a body. Nothing is sent upstream. |
 | 422 | `privacy_gateway_tool_restore_denied` | `PGW_PROXY_TOOL_RESTORE_ON_DENY=block` and a tool call in a non-streaming answer holds a placeholder that no rule releases. The client gets none of the answer. In a stream the same type arrives as an `error` event. The message lists class names and a count. |
 | 422 | `privacy_gateway_leak` | The leak check, or the rescan of the body about to be sent, found residue in a transformed field, or (with the default `PGW_PROXY_UNCHECKED_FIELDS=block`) a finding of a blocking class in an unchecked field. Nothing is sent upstream. The message lists class names and a count, never values. |
 | 502 | `privacy_gateway_upstream` | The upstream connection failed. |
+| 499 | `privacy_gateway_disconnected` | The client closed the connection before the upstream call. Nothing is sent upstream. |
 | 503 | `privacy_gateway_timeout` | The rescan of the body exceeded `PGW_PROXY_RESCAN_BUDGET`. Nothing is sent upstream. |
+| 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Nothing is sent upstream. |
+
+### Availability limits
+
+The proxy checks the body size against `Content-Length` and again while it reads, so a chunked
+body without `Content-Length` is cut off at the same limit. The default of 32 MiB is the limit the
+proxy had before it became a setting. It leaves room for Claude Code requests that carry about
+830 KB of tool definitions alone plus a long history and images.
+
+A request holds one of `PGW_PROXY_MAX_CONCURRENT` slots from reading its body until the upstream
+call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. Every
+413, 499 and 503 above writes a `proxy_request` line with `verdict: error` and a warning without
+values in the service log (`refused 413 on /v1/messages before the upstream call`).
+
+Detection runs on the event loop. While one large request is checked, `/health` and every other
+request wait: 1 MiB of synthetic prose took about 8 s on the development machine, and `/health`
+answered only after it. The slots bound memory and queue length, they do not make detection
+parallel. The connect timeout to the upstream is 10 s and starts after detection.
+
+With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
+`docs/systemd/privacy-gateway-proxy.service.example`.
 
 Upstream status codes and error bodies are passed through unchanged.
 
