@@ -23,8 +23,11 @@ HARD_TIMEOUT_S = 60
 # 4n against n: linear costs 4, quadratic 16; 8 is their geometric middle.
 GROWTH = 4
 MAX_FACTOR = 8.0
-MAX_SECONDS = 1.0
-NOISE_FLOOR_S = 0.02
+WINDOWS = sys.platform == "win32"
+# The Windows CI runner takes three times as long as Linux for the same linear scan (1.0 s against
+# 0.33 s for 2 million characters), and its CPU clock moves in steps of 15.6 ms.
+MAX_SECONDS = 2.0 if WINDOWS else 1.0
+NOISE_FLOOR_S = 0.25 if WINDOWS else 0.02
 N = 100_000
 ADO_N = 20_000
 
@@ -111,17 +114,11 @@ def assert_linear(
     a scan under the floor even at 32n characters is accepted as fast. After the first measurable pair
     the next larger pair is measured too, so a quadratic part that dominates only at larger
     input cannot hide behind a favourable first pair; it is skipped only when it would exceed
-    MAX_SECONDS even for a linear scan.
+    MAX_SECONDS even for a linear scan. Windows measures the first pair only.
     """
-    if sys.platform == "win32":
-        # CPU time there moves in 15.6 ms steps, too coarse for ratios; the absolute limit still holds
-        text = payload(2 * n)
-        seconds = best_of_three(lambda: scan(text))
-        assert seconds < MAX_SECONDS, f"{seconds:.3f}s for {2 * n} characters"
-        return
     ratios: list[float] = []
     last_large = 0.0
-    for size in (n // 2, 2 * n, 8 * n):
+    for size in (n // 2,) if WINDOWS else (n // 2, 2 * n, 8 * n):
         if ratios and last_large * GROWTH >= MAX_SECONDS:
             break
         small_text, large_text = payload(size), payload(GROWTH * size)
