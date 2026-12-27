@@ -24,17 +24,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  build:
+  test:
     if: ${{ !github.event.release.prerelease }}
     runs-on: ubuntu-latest
     env:
       UV_LOCKED: "1"
     steps:
-      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 0
           persist-credentials: false
-      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
           enable-cache: false
@@ -51,16 +51,35 @@ jobs:
       - run: uv sync --group proxy --locked
       - run: uv run --locked ruff check .
       - run: uv run --locked pytest -q
+
+  # A new machine and checkout: nothing the tests write or change can end up in the packages.
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      sha256: ${{ steps.hashes.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - run: test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" && test -z "$(git status --porcelain --ignored)"
       - run: uv build --no-sources --build-constraints build-constraints.txt --require-hashes
-      - name: Source package holds only tracked files
-        shell: bash
-        run: diff <(tar tzf dist/*.tar.gz | cut -d/ -f2- | LC_ALL=C sort) <({ git ls-files; echo PKG-INFO; } | LC_ALL=C sort)
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - name: Packages hold exactly the files of the tagged commit
+        run: uv run --no-project python -I scripts/verify_dist.py dist
+      - id: hashes
+        run: |
+          (cd dist && sha256sum -- *) | tee hashes
+          { echo "sha256<<END"; cat hashes; echo END; } >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: dist
           path: dist/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 90
 
   publish:
     needs: build
@@ -75,8 +94,16 @@ jobs:
         run: |
           echo "${APPROVED}" | grep -Eqx '[0-9a-f]{40}' || { echo "RELEASE_COMMIT is not set to a full SHA"; exit 1; }
           test "${GITHUB_SHA}" = "${APPROVED}" || { echo "tagged commit ${GITHUB_SHA} is not the approved ${APPROVED}"; exit 1; }
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: dist
           path: dist/
       - uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+
+  # PyPI cannot be undone, so this only reports: a failure here means fix it in a new version.
+  verify:
+    needs: [build, publish]
+    uses: ./.github/workflows/verify-pypi.yml
+    with:
+      version: ${{ github.ref_name }}
+      sha256: ${{ needs.build.outputs.sha256 }}

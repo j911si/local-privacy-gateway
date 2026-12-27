@@ -1,0 +1,66 @@
+name: Verify PyPI
+
+# Installs a published version from PyPI on every supported system and uses it. Runs after each
+# release and by hand. Holds no secrets and changes nothing.
+on:
+  workflow_call:
+    inputs:
+      version:
+        description: Version tag, for example v0.2.3
+        required: true
+        type: string
+      sha256:
+        description: Output of sha256sum for the built packages
+        required: true
+        type: string
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Version tag, for example v0.2.3
+        required: true
+        type: string
+      sha256:
+        description: Output of sha256sum for the built packages
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  install:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      VERSION: ${{ inputs.version }}
+      SHA256: ${{ inputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      # the index can lag behind the upload for some minutes
+      - name: Wait for the version, then compare the published files with the built ones
+        run: |
+          # one hash and name per line, also when a manual run has them all in one line
+          printf '%s ' "$SHA256" | tr -d '*\r' | xargs -n 2 | LC_ALL=C sort > expected
+          test -s expected
+          for _ in $(seq 30); do
+            uv run --no-project python -I scripts/fetch_pypi.py "${VERSION#v}" pypi &&
+              tr -d '\r' < pypi/SHA256 | LC_ALL=C sort | diff expected - && exit 0
+            sleep 30
+          done
+          exit 1
+      - name: Use the wheel that was just compared
+        run: ./scripts/install_and_smoke_test.sh pypi/*.whl "${VERSION#v}"
+      - name: Install by name as a user does
+        run: ./scripts/install_and_smoke_test.sh "privacy-gateway==${VERSION#v}" "${VERSION#v}"
