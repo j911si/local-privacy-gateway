@@ -30,10 +30,11 @@ jobs:
           python-version: "3.12"
       - run: uv sync --group proxy
       - run: uv run ruff check .
-      - run: ./scripts/check_hygiene.sh
+      - run: ./scripts/test_part.sh check
+      - run: python3 -I scripts/check_hygiene.py
 
-  # All tests in three parts on machines of their own, so timing and permission tests never share
-  # one. "rest" is everything the other two do not name: a new test file cannot be left out.
+  # All tests in five parts on machines of their own, so timing and permission tests never share
+  # one. "rest" is everything the others do not name: a new test file cannot be left out.
   part:
     needs: quick
     runs-on: ${{ matrix.os }}
@@ -41,7 +42,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
-        part: [proxy, values, rest]
+        part: [proxy, values, patterns1, patterns2, rest]
     defaults:
       run:
         shell: bash
@@ -102,11 +103,35 @@ jobs:
     needs: quick
     uses: ./.github/workflows/packages.yml
 
+  # Building from a checkout has to work there too. The released files come from the job above.
+  local-build:
+    needs: quick
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv build --no-sources --build-constraints build-constraints.txt --require-hashes
+      # on Windows git checks out CRLF, the released files are built on Linux
+      - if: runner.os != 'Windows'
+        run: uv run --no-project python -I scripts/verify_dist.py dist
+      - run: ./scripts/install_and_smoke_test.sh dist/*.whl "$(uv version --short)"
+
   # Branch protection requires these three names. Red unless every job above has succeeded: a
   # skipped, cancelled or missing one is not a pass.
   test:
     if: always()
-    needs: [quick, part, windows-standard-user, german-latin1, packages]
+    needs: [quick, part, windows-standard-user, german-latin1, packages, local-build]
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -120,11 +145,12 @@ jobs:
         with:
           pattern: junit-${{ matrix.os }}-*
           path: results
-      - run: python3 -I scripts/test_summary.py results | tee -a "$GITHUB_STEP_SUMMARY"
+      - shell: bash # with pipefail
+        run: python3 -I scripts/test_summary.py results | tee -a "$GITHUB_STEP_SUMMARY"
       - if: always()
         env:
           NEEDS: ${{ toJSON(needs) }}
         run: |
           jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
-          jq -e 'length == 5 and all(.[]; .result == "success")' <<< "$NEEDS"
-          test "$(ls results | wc -l)" -eq 3
+          jq -e 'length == 6 and all(.[]; .result == "success")' <<< "$NEEDS"
+          test "$(ls results/junit-*/junit.xml | wc -l)" -eq 5
