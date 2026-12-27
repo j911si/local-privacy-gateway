@@ -15,6 +15,22 @@ uv run ruff check .
 
 Both must be clean. Line length is 100, type hints everywhere.
 
+### Tests on Windows
+
+A standard account is enough. Some tests need a right it may not have; they are skipped with the
+name of the missing right (`pytest -rs` shows it).
+
+| Test needs | Standard user | Administrator, or CI job `test` |
+|---|---|---|
+| symbolic links | skipped, unless Developer Mode is on | runs |
+| `icacls /setowner` | skipped | runs |
+| the share `\\localhost\C$` | skipped if Windows denies access | runs |
+| everything else | runs | runs |
+
+CI treats such a skip as a failure in the job `test`. The job `windows-standard-user` covers the
+left column, with the Guest account renamed to `Gast`. Commands print messages in the display
+language, so tests must not compare them, and accounts are addressed by SID instead of by name.
+
 ## Conventions
 
 - **TDD.** Write the failing test first, then the smallest change that makes it pass.

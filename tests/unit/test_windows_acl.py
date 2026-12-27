@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
+from windows_rights import guest_account, icacls, need_restore_privilege, need_share, symlink
 
 from privacy_gateway import windows_acl
 from privacy_gateway.audit import AuditLog, RequestAuditLog
@@ -56,13 +57,6 @@ def test_sddl_is_private(sddl: str, private: bool) -> None:
 
 def test_the_built_in_administrator_is_known_by_its_alias() -> None:
     assert sddl_is_private("O:LAD:(A;;FA;;;LA)", "S-1-5-21-1-2-3-500")
-
-
-def icacls(path: Path, *arguments: str) -> None:
-    run = subprocess.run(
-        ["icacls", str(path), *arguments], capture_output=True, text=True, check=False
-    )
-    assert run.returncode == 0, run.stdout + run.stderr
 
 
 def _vault_key(folder: Path) -> Path:
@@ -203,6 +197,7 @@ def remote(folder: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
     """`folder`, private and on this machine, reached over the network."""
     share, rest = f"\\\\localhost\\{folder.drive[0]}$", folder.relative_to(folder.anchor)
     unc = Path(f"{share}\\{rest}")
+    need_share(unc)
     assert unc.is_dir()
     if request.param == "share":
         yield unc
@@ -216,7 +211,7 @@ def remote(folder: Path, request: pytest.FixtureRequest) -> Iterator[Path]:
         subprocess.run(["subst", "R:", "/d"], check=True, capture_output=True)
     else:
         link = folder.parent / f"{folder.name}-link"
-        link.symlink_to(unc, target_is_directory=True)
+        symlink(link, unc, directory=True)
         yield link
         link.rmdir()
 
@@ -281,7 +276,7 @@ def test_only_a_known_local_drive_is_accepted(
 @pytest.mark.parametrize("suffix", ["", "-wal", "-shm", "-journal"])
 def test_a_dangling_link_in_the_vault_folder_is_refused(folder: Path, suffix: str) -> None:
     target = folder / "elsewhere"
-    (folder / f"vault.db{suffix}").symlink_to(target)
+    symlink(folder / f"vault.db{suffix}", target)
     with pytest.raises(PermissionError, match="symbolic link"):
         _vault(folder)
     assert not target.exists()
@@ -290,7 +285,7 @@ def test_a_dangling_link_in_the_vault_folder_is_refused(folder: Path, suffix: st
 @windows_only
 def test_a_dangling_log_link_stops_the_start(folder: Path) -> None:
     link = folder / "events.log"
-    link.symlink_to(folder / "elsewhere")
+    symlink(link, folder / "elsewhere")
     with pytest.raises(OSError):
         refuse_open_folder(folder, link)
     assert not (folder / "elsewhere").exists()
@@ -320,6 +315,7 @@ def test_an_open_vault_folder_is_refused_before_side_files_exist(folder: Path) -
 def test_an_existing_key_and_token_open_to_one_other_account_are_refused(
     folder: Path, account: str
 ) -> None:
+    account = guest_account() if account == "Guest" else account
     key, token = _key(folder), _token(folder)
     for path in (key, token):
         icacls(path, "/grant", f"{account}:R")
@@ -331,6 +327,7 @@ def test_an_existing_key_and_token_open_to_one_other_account_are_refused(
 
 @windows_only
 def test_a_foreign_owner_is_refused(folder: Path) -> None:
+    need_restore_privilege()
     key = _key(folder)
     icacls(key, "/setowner", "*S-1-5-32-546")
     with pytest.raises(PermissionError):
@@ -349,7 +346,7 @@ def test_a_refused_output_file_keeps_its_content(folder: Path) -> None:
 @windows_only
 def test_a_symbolic_link_to_the_key_is_refused(folder: Path) -> None:
     link = folder / "link.key"
-    link.symlink_to(_key(folder))
+    symlink(link, _key(folder))
     with pytest.raises(PermissionError):
         load_or_create_key(link)
 

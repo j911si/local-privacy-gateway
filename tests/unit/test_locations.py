@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 import pytest
+from windows_rights import symlink
 
 from privacy_gateway import locations
 from privacy_gateway.audit import AuditLog, RequestAuditLog
@@ -128,9 +129,17 @@ def test_nothing_is_created_in_a_cloud_folder(
     assert list(tmp_path.iterdir()) == []
 
 
-def test_a_link_into_a_cloud_folder_is_refused(tmp_path: Path) -> None:
+@pytest.mark.parametrize("kind", ["symlink", "junction"])
+def test_a_link_into_a_cloud_folder_is_refused(tmp_path: Path, kind: str) -> None:
     (tmp_path / "Dropbox").mkdir()
-    (tmp_path / "private").symlink_to(tmp_path / "Dropbox", target_is_directory=True)
+    if kind == "symlink":
+        symlink(tmp_path / "private", tmp_path / "Dropbox", directory=True)
+    elif os.name == "nt":  # needs no special right
+        import _winapi
+
+        _winapi.CreateJunction(str(tmp_path / "Dropbox"), str(tmp_path / "private"))
+    else:
+        pytest.skip("junctions exist on Windows only")
     with pytest.raises(PermissionError, match="cloud-synced"):
         load_or_create_key(tmp_path / "private" / "vault.key")
     assert list((tmp_path / "Dropbox").iterdir()) == []
