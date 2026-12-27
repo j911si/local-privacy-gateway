@@ -1621,16 +1621,20 @@ Supporting properties:
   and Bavarian numbers without the office number only behind `Steuernummer` or `StNr.`.
 - **German court file numbers.** `CASE_NUMBER` matches number/year file numbers with a register
   code from a fixed list (`IX ZR 123/24`, `1 BvR 2345/23`, `102 Js 12345/25`, `62 VI 1234/24`;
-the codes of the local and regional courts and prosecutors follow the official Aktenordnung,
-codes that read like ordinary words such as `EU` are left out), any register code
-  behind a Roman senate number (`II R 12/22`), a single-letter code (`12 O 3456/25`, `4 K 1234/24`)
-  only within 40 characters after a court word, `Kammer`, `Senat` or `Az.`, and any value behind
-  `Az.`, `Aktenzeichen`, `Geschäftszeichen`, `Unser Zeichen` or `Ihr Zeichen`. A single-letter file
-  number with no such word before it is not found, and a rare register code missing from the list
-  is found only with a label. A citation of a published decision is replaced too. `FEDERAL_CASE_NUMBER` keeps file numbers readable when `BFH`, `BGH`, `BVerfG`,
-  `BVerwG`, `BAG`, `BSG` or `BPatG` stands up to 60 characters before them. It ships disabled,
-  because a firm's own pending case before one of these courts would then stay readable as well;
-  enable it with `FEDERAL_CASE_NUMBER: {enabled: true}` under `classes` in your configuration.
+  the codes of the local and regional courts and prosecutors follow the official Aktenordnung,
+  codes that read like ordinary words such as `EU` are left out), any register code behind a
+  Roman senate number (`II R 12/22`), a single-letter code (`12 O 3456/25`, `4 K 1234/24`) only
+  within 40 characters after a court word, `Kammer`, `Senat` or `Az.`, and any value behind `Az.`,
+  `Aktenzeichen`, `Geschäftszeichen`, `Unser Zeichen` or `Ihr Zeichen`. A single-letter file number
+  with no such word before it is not found, and a rare register code missing from the list is
+  found only with a label. A citation of a published decision is replaced too.
+  `FEDERAL_CASE_NUMBER` keeps file numbers readable when `BFH`, `BGH`, `BVerfG`, `BVerwG`, `BAG`,
+  `BSG` or `BPatG` stands up to 60 characters before them. It ships disabled, because a firm's own
+  pending case before one of these courts would then stay readable as well; enable it with
+  `FEDERAL_CASE_NUMBER: {enabled: true}` under `classes` in your configuration.
+- **Land register sheets and parcels.** `Blatt 4711` (only with `Grundbuch`, `Band` or
+  `Gemarkung` nearby), `Grundbuchblatt 4711` and `Flurstück 123/4` are replaced together with their
+  label, so a short number such as `Flurstück 12` does not spread to `Seite 12` or a date.
 - **Images, PDFs and base64.** `image` blocks and `document` blocks with a base64 or PDF source
   pass through unchanged, and the `data` of a well-formed base64 source with an allowed media type
   is never scanned. Screenshots and scanned invoices are not protected.

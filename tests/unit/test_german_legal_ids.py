@@ -53,11 +53,11 @@ DETECTED = [
         "PR 1234",
         "COMMERCIAL_REGISTER_ID",
     ),
-    ("Grundbuch von Musterhausen Blatt 4711", "4711", "LAND_REGISTER_ID"),
-    ("Grundbuchblatt 12345, lastenfrei", "12345", "LAND_REGISTER_ID"),
-    ("Band 12 Blatt 345 des Grundbuchs", "345", "LAND_REGISTER_ID"),
-    ("Flurstück 123/4 mit 512 m²", "123/4", "PARCEL_ID"),
-    ("Fl.Nr. 1234/5 der Gemarkung", "1234/5", "PARCEL_ID"),
+    ("Grundbuch von Musterhausen Blatt 4711", "Blatt 4711", "LAND_REGISTER_ID"),
+    ("Grundbuchblatt 12345, lastenfrei", "Grundbuchblatt 12345", "LAND_REGISTER_ID"),
+    ("Band 12 Blatt 345 des Grundbuchs", "Blatt 345", "LAND_REGISTER_ID"),
+    ("Flurstück 123/4 mit 512 m²", "Flurstück 123/4", "PARCEL_ID"),
+    ("Fl.Nr. 1234/5 der Gemarkung", "Fl.Nr. 1234/5", "PARCEL_ID"),
     ("Gemarkung Musterhausen, Flst. 77", "Musterhausen", "LAND_REGISTER_DISTRICT"),
     ("Grundbuch von Musterhausen Blatt 4711", "Musterhausen", "LAND_REGISTER_DISTRICT"),
     ("Handelsregister HRB\u00a0123456", "HRB 123456", "COMMERCIAL_REGISTER_ID"),
@@ -133,6 +133,15 @@ def test_ordinary_legal_text_stays_unchanged(gateway: Gateway, text: str) -> Non
     assert gateway.session().pseudonymize(text) == text
 
 
+def test_a_short_parcel_or_sheet_number_does_not_spread(gateway: Gateway) -> None:
+    session = gateway.session()
+    out = session.pseudonymize(
+        "Grundbuch Blatt 12, Flurstück 7. Siehe Seite 12 und Anlage 7 vom 12.03.2024."
+    )
+    assert "Seite 12 und Anlage 7 vom 12.03.2024." in out
+    assert session.pseudonymize("Die Frist beträgt 12 Monate.") == "Die Frist beträgt 12 Monate."
+
+
 def test_a_phone_number_with_slashes_is_no_tax_number(gateway: Gateway) -> None:
     assert "<TAX_NUMBER_" not in gateway.session().pseudonymize("Tel. 089/1234/56789")
 
@@ -170,7 +179,7 @@ TRIGGERS = {
     "FEDERAL_CASE_NUMBER": ["BGH", "BFH", "BVerfG 1 BvR"],
     "TAX_NUMBER": ["Steuernummer", "St.-Nr.", "143/123"],
     "COMMERCIAL_REGISTER_ID": ["HRB", "Amtsgericht", "Vereinsregister PR"],
-    "LAND_REGISTER_ID": ["Blatt", "Blatt Nr."],
+    "LAND_REGISTER_ID": ["Blatt", "Blatt Nr.", "Grundbuchblatt"],
     "PARCEL_ID": ["Flurstück", "Flst.", "Fl. Nr."],
     "LAND_REGISTER_DISTRICT": ["Gemarkung", "Grundbuch von", "Grundbuch des Amtsgerichts A"],
 }
