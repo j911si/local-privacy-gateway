@@ -9,13 +9,14 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 - `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through
   another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
-  `pgw pseudonymize`. Before, they replaced the original. A shell redirection such as `> file` empties the file before `pgw` starts, so `pgw`
-  cannot protect it.
+  `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
+  extended the original. A shell redirection such as `> file` empties the file before `pgw` starts,
+  so `pgw` cannot protect it.
 
 ### Fixed
 - `--session-file` and `--out` on the same file are refused; the session id replaced the output.
-- A damaged database or damaged stored mappings end `pgw` with an error message instead of a
-  traceback.
+- A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
+  with an error message instead of a traceback.
 
 ## Unreleased (0.2.3)
 

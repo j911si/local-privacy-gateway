@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import sys
 from pathlib import Path
+from typing import TextIO
 
 from privacy_gateway.api import Gateway
 from privacy_gateway.locations import refuse_remote_location
@@ -29,17 +30,17 @@ def _read_input(source: str) -> tuple[str, list[str], os.stat_result | None]:
     """Return the text with LF line endings, which the rules expect, its endings and its file."""
     if source == "-":
         sys.stdin.reconfigure(encoding="utf-8", newline="")  # Windows pipes default to cp1252
-        raw, origin = sys.stdin.read(), _stdin_file()
+        raw, origin = sys.stdin.read(), _redirected_file(sys.stdin)
     else:
         with open(source, encoding="utf-8", newline="") as handle:
             raw, origin = handle.read(), os.fstat(handle.fileno())
     return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw), origin
 
 
-def _stdin_file() -> os.stat_result | None:
-    """The file behind `< file`; None for a pipe or a terminal."""
+def _redirected_file(stream: TextIO) -> os.stat_result | None:
+    """The file behind `< file` or `>> file`; None for a pipe or a terminal."""
     try:
-        descriptor = sys.stdin.fileno()
+        descriptor = stream.fileno()
     except (OSError, ValueError):  # replaced by an object without a descriptor
         return None
     found = os.fstat(descriptor)
@@ -54,26 +55,24 @@ def _stat(path: str | Path) -> os.stat_result | None:
 
 
 def _refuse_overwriting(args: argparse.Namespace) -> None:
-    """Raise early when an output already is the input or the other output, through links too.
+    """Raise when an output is the input or the other output, through links too.
 
-    `_write_private` checks the opened file again, because a path can change until then.
+    Called before any work and again before the first write, because a path can change until then.
     """
-    out, session_file = getattr(args, "out", None), getattr(args, "session_file", None)
-    if out is None and session_file is None:
-        return
-    source = _stdin_file() if args.file == "-" else _stat(args.file)
-    first, second = (None if path is None else _stat(path) for path in (out, session_file))
-    for option, existing in (("--out", first), ("--session-file", second)):
+    out, session_file = args.out, getattr(args, "session_file", None)
+    source = _redirected_file(sys.stdin) if args.file == "-" else _stat(args.file)
+    first = _redirected_file(sys.stdout) if out is None else _stat(out)
+    second = None if session_file is None else _stat(session_file)
+    first_name = "standard output" if out is None else "--out"
+    for option, existing in ((first_name, first), ("--session-file", second)):
         if source is not None and existing is not None and os.path.samestat(source, existing):
             raise PrivacyGatewayError(f"{option} is the input file, choose another file")
-    if out is None or session_file is None:
-        return
     if first is not None and second is not None:
         same = os.path.samestat(first, second)
     else:
-        same = os.path.realpath(out) == os.path.realpath(session_file)
+        same = None not in (out, session_file) and os.path.realpath(out) == os.path.realpath(session_file)
     if same:
-        raise PrivacyGatewayError("--session-file is the --out file, choose another file")
+        raise PrivacyGatewayError(f"--session-file is the file behind {first_name}, choose another file")
 
 
 def _write_private(
@@ -147,6 +146,7 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL_CLOSED
+        _refuse_overwriting(args)
         written = _write_output(args.out, output, endings, source)
         if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
             print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
@@ -164,6 +164,7 @@ def _restore(args: argparse.Namespace) -> int:
     text, endings, source = _read_input(args.file)
     with Gateway(args.config) as gateway:
         result = gateway.restore(text, args.session, args.mode)
+    _refuse_overwriting(args)
     _write_output(args.out, result.text, endings, source)
     if result.unknown_tokens:
         print(f"unknown tokens: {', '.join(result.unknown_tokens)}", file=sys.stderr)
@@ -257,7 +258,8 @@ def main(argv: list[str] | None = None) -> int:
         for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
             if target is not None:
                 refuse_remote_location(target)
-        _refuse_overwriting(args)
+        if args.command in ("pseudonymize", "restore"):
+            _refuse_overwriting(args)
         return COMMANDS[args.command](args)
     except PrivacyGatewayError as exc:
         print(f"error: {exc}", file=sys.stderr)

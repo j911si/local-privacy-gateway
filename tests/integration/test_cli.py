@@ -10,7 +10,8 @@ from typing import IO, Any
 
 import pytest
 
-from privacy_gateway.cli import main
+from privacy_gateway.cli import _write_private, main
+from privacy_gateway.model import PrivacyGatewayError
 
 CLASS_COUNT = 141
 FIXTURE = "customer_letter_de"
@@ -318,6 +319,53 @@ def test_a_path_that_becomes_the_input_only_during_the_run_does_not_overwrite_it
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
 
 
+@pytest.mark.posix_only
+def test_an_existing_output_survives_when_the_session_file_becomes_its_second_link(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("before", encoding="utf-8")
+    os.link(saved, tmp_path / "alias.txt")
+    env = {**gateway_env, "PGW_AUDIT_LOG": str(tmp_path / "later" / "audit.jsonl")}
+    result = run(
+        env, "pseudonymize", "--out", str(saved), "--session-file",
+        f"{tmp_path}/later/../alias.txt", stdin=f"IBAN {IBAN}",
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "--session-file" in result.stderr
+    assert saved.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.parametrize("mode", ["r+b", "ab"])
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize("command", ["pseudonymize", "restore"])
+def test_standard_output_never_goes_into_the_input_file(
+    gateway_env: dict[str, str], tmp_path: Path, command: str, redirected: bool, mode: str
+) -> None:
+    made = run(gateway_env, "pseudonymize", stdin=f"IBAN {IBAN}")
+    session_id = made.stderr.rsplit("session: ", 1)[1].strip()
+    source = tmp_path / "in.txt"
+    source.write_text(made.stdout, encoding="utf-8")
+    args = [command] + (["--session", session_id] if command == "restore" else [])
+    with source.open("rb") as read, source.open(mode) as write:
+        result = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args, *([] if redirected else [str(source)])],
+            env={**os.environ, **gateway_env}, stdin=read if redirected else subprocess.DEVNULL,
+            stdout=write, stderr=subprocess.PIPE, encoding="utf-8", check=False,
+        )  # fmt: skip
+    assert result.returncode == 1, result.stderr
+    assert "standard output" in result.stderr
+    assert source.read_text(encoding="utf-8") == made.stdout
+
+
+def test_the_open_file_is_compared_before_it_is_emptied(tmp_path: Path) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text("before", encoding="utf-8")
+    with pytest.raises(PrivacyGatewayError, match="--out"):
+        _write_private(source, "x", os.stat(source))
+    assert source.read_text(encoding="utf-8") == "before"
+
+
 @pytest.mark.parametrize("exists", [False, True])
 @pytest.mark.parametrize(
     ("name", "other"),
@@ -345,6 +393,9 @@ def test_the_session_file_never_overwrites_the_output(
         assert "<IBAN_001>" in out.read_text(encoding="utf-8")
     else:
         assert same
+    if not same:
+        session_id = result.stderr.rsplit("session: ", 1)[1].strip()
+        assert session_file.read_text(encoding="utf-8") == session_id
 
 
 def test_redirected_input_that_cannot_be_identified_is_refused(
@@ -356,10 +407,14 @@ def test_redirected_input_that_cannot_be_identified_is_refused(
     for name, value in gateway_env.items():
         monkeypatch.setenv(name, value)
 
-    def broken(descriptor: int) -> os.stat_result:
-        raise OSError("cannot identify")
-
+    fstat = os.fstat
     with source.open(encoding="utf-8") as handle:
+
+        def broken(descriptor: int) -> os.stat_result:
+            if descriptor == handle.fileno():
+                raise OSError("cannot identify")
+            return fstat(descriptor)
+
         monkeypatch.setattr(sys, "stdin", handle)
         monkeypatch.setattr("privacy_gateway.cli.os.fstat", broken)
         code = main(["pseudonymize", "--out", str(source)])
@@ -378,6 +433,7 @@ def test_a_new_name_that_differs_only_in_case_is_allowed_where_the_disk_allows_i
     result = run(gateway_env, "pseudonymize", str(source), "--out", str(out))
     assert result.returncode == (1 if same else 0)
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+    assert same or out.read_text(encoding="utf-8") == "IBAN <IBAN_001>"
 
 
 @pytest.mark.parametrize("command", [("pseudonymize",), ("vault", "list")])
