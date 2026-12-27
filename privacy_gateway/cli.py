@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 
@@ -21,25 +22,38 @@ REPORT_FORMATS = ("json", "text")
 RESTORE_MODES = ("strict", "lenient")
 
 
-def _read_input(source: str) -> str:
+def _read_input(source: str) -> tuple[str, str]:
+    """Return the text with LF line endings, which the rules expect, and its original ending."""
     if source == "-":
-        return sys.stdin.read()
-    return Path(source).read_text(encoding="utf-8")
+        sys.stdin.reconfigure(encoding="utf-8", newline="")  # Windows pipes default to cp1252
+        raw = sys.stdin.read()
+    else:
+        with open(source, encoding="utf-8", newline="") as handle:
+            raw = handle.read()
+    text = raw.replace("\r\n", "\n").replace("\r", "\n")
+    for ending in ("\n", "\r\n", "\r"):
+        if text.replace("\n", ending) == raw:
+            return text, ending
+    print("warning: mixed line endings, the output uses LF", file=sys.stderr)
+    return text, "\n"
 
 
 def _write_private(target: Path, text: str) -> None:
     # Windows truncates only after the check, so a refused target keeps its content
     truncate = 0 if os.name == "nt" else os.O_TRUNC
     descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | truncate, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
         refuse_if_open(descriptor, target)
         if os.name == "nt":
             handle.truncate()
         handle.write(text)
 
 
-def _write_output(target: Path | None, text: str) -> None:
+def _write_output(target: Path | None, text: str, ending: str) -> None:
+    if ending != "\n":  # a restored value can bring its own line endings
+        text = re.sub(r"\r\n|\r|\n", ending, text)
     if target is None:
+        sys.stdout.reconfigure(encoding="utf-8", newline="")
         sys.stdout.write(text)
         return
     _write_private(target, text)
@@ -64,7 +78,7 @@ def _write_report(report_format: str | None, report: SummaryReport) -> None:
 
 
 def _pseudonymize(args: argparse.Namespace) -> int:
-    text = _read_input(args.file)
+    text, ending = _read_input(args.file)
     with Gateway(args.config) as gateway:
         try:
             if args.session_key is None:
@@ -81,7 +95,9 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL_CLOSED
-        _write_output(args.out, output)
+        _write_output(args.out, output, ending)
+        if ending != "\n" and "\n" not in output:
+            print("warning: no line ending left in the output, restore will use LF", file=sys.stderr)
         print(f"session: {session_id}", file=sys.stderr)
         if args.session_file is not None:
             _write_private(args.session_file, session_id)
@@ -91,17 +107,17 @@ def _pseudonymize(args: argparse.Namespace) -> int:
 
 
 def _restore(args: argparse.Namespace) -> int:
-    text = _read_input(args.file)
+    text, ending = _read_input(args.file)
     with Gateway(args.config) as gateway:
         result = gateway.restore(text, args.session, args.mode)
-    _write_output(args.out, result.text)
+    _write_output(args.out, result.text, ending)
     if result.unknown_tokens:
         print(f"unknown tokens: {', '.join(result.unknown_tokens)}", file=sys.stderr)
     return EXIT_OK
 
 
 def _validate(args: argparse.Namespace) -> int:
-    text = _read_input(args.file)
+    text, _ = _read_input(args.file)
     with Gateway(args.config) as gateway:
         counts = gateway.scan(text).counts_by_class()
     if not counts:
