@@ -63,19 +63,18 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       actions: read
-      contents: read
     steps:
       - name: Same bytes as the packages of a CI run on main that ended before the release was published
         env:
           GH_TOKEN: ${{ github.token }}
           SHA256: ${{ needs.packages.outputs.sha256 }}
+          PUBLISHED: ${{ github.event.release.published_at }}
         run: |
           run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId,updatedAt --jq '.[] | "\(.databaseId) \(.updatedAt)"')
           read -r run accepted <<< "$run"
           test -n "$run" || { echo "no successful CI run on main for ${GITHUB_SHA}"; exit 1; }
           # both times come from GitHub, in UTC like 2026-12-27T14:21:32Z, so they sort as text
-          published=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq .published_at)
-          [[ $published == 2*Z && $accepted < $published ]] || { echo "published ${published}, CI ended ${accepted}"; exit 1; }
+          [[ $PUBLISHED == 2*Z && $accepted < $PUBLISHED ]] || { echo "published ${PUBLISHED}, CI ended ${accepted}"; exit 1; }
           gh run download "$run" -R "$GITHUB_REPOSITORY" --name dist --dir ci
           test "$(ls ci | wc -l)" -eq 2
           cd ci && printf '%s\n' "$SHA256" | sha256sum --check --strict

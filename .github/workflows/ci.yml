@@ -136,7 +136,7 @@ jobs:
           test "$(uv run python -c 'import sys; print(sys.stdout.encoding.lower())')" = iso8859-1
           uv run pytest -q -rs tests/integration tests/unit/test_vault.py tests/unit/test_locations.py
 
-  # The release calls the same file. Its run on main is the acceptance of the packages before a tag.
+  # The release calls the same file. Its run on main has to end before the release is published.
   packages:
     needs: quick
     uses: ./.github/workflows/packages.yml

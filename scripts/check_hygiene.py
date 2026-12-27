@@ -5,6 +5,7 @@ Prints places, never the text found there: the log of a CI run is public. Made-u
 tests are listed one by one as hashes in made_up_secrets.txt; --accept writes that list anew.
 """
 
+import codecs
 import hashlib
 import json
 import re
@@ -22,7 +23,7 @@ KNOWN = Path(__file__).with_name("made_up_secrets.txt")
 # "/users/" in lower case is a usual web address; a Windows name may hold spaces
 HOME = re.compile(
     rb"/(?:home|Users)/+([^/\\\s\"'`<>(){}\[\]|,;:*$%]+)"
-    rb"|(?i:\\(?:home|users)\\+)([^/\\\r\n\"'`<>|:*%]+)"
+    rb"|(?i:(?:\\|\b[a-z]:/+)(?:home|users)[/\\]+)([^/\\\r\n\"'`<>|:*%]+)"
 )
 MADE_UP_NAMES = {
     *["u", "annika", "anna", "testuser", "me", "you", "x", "user", "runner", "Shared", "www-data", "ubuntu", "someone", "li"],
@@ -35,7 +36,8 @@ WORKING_FILE = re.compile(
     r"|\.(db|sqlite3?|key|pem|jsonl|log|bak)(-|$)",
     re.IGNORECASE,
 )
-FIXTURE = "tests/fixtures/vault_v010/vault.sqlite3"  # made-up values, for the migration test
+# tests/fixtures/vault_v010/vault.sqlite3: made-up values, for the migration test
+FIXTURE = "da4de412d34d32689401b491f5af6210a278a553a9cb1b0f633c3f971f5e8f40"
 
 
 def run(*args: str) -> bytes:
@@ -61,8 +63,10 @@ def secrets(folder: str) -> list[tuple[str, str]]:
 def places(files: dict[str, bytes]) -> list[str]:
     found = []
     for name, data in files.items():
-        if WORKING_FILE.search(name) and name != FIXTURE:
+        if WORKING_FILE.search(name) and hashlib.sha256(data).hexdigest() != FIXTURE:
             found.append(f"{name}: working file")
+        if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+            data = data.decode("utf-16", errors="replace").encode()
         for number, line in enumerate(data.splitlines(), 1):
             names = {
                 b"".join(match).decode(errors="replace").strip(" .") for match in HOME.findall(line)

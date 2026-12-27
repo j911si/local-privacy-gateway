@@ -34,6 +34,8 @@ if sys.platform == "win32":
     _RATE = _cycles_per_second()
 
     def cpu_seconds() -> float:
-        return _cycles() / _RATE
+        # 10 % too long on purpose: a limit in seconds never gets looser than with the system clock,
+        # and a ratio of two readings stays the same.
+        return 1.1 * _cycles() / _RATE
 else:
     cpu_seconds = time.process_time
