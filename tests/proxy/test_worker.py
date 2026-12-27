@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import gc
 import json
 import re
 import threading
@@ -444,6 +445,107 @@ async def test_a_check_that_outlasts_the_shutdown_still_purges_and_closes_the_va
     assert still_checking
     assert (during, stored_sessions(gateway)) == (1, 0)
     assert gateway._vault is None
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_checked_or_reopened_once_the_shutdown_has_begun(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold, seen: list[str]
+) -> None:
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path)
+    scan = server._query_findings
+
+    def holding(*args: Any) -> str:
+        hold.block()
+        return scan(*args)
+
+    monkeypatch.setattr(server, "_query_findings", holding)
+    lifespan = app.router.lifespan_context(app)
+    await lifespan.__aenter__()
+    call = Call(app, _body(f"Konto {IBAN}"), query="beta=true")
+    await hold.reached()
+    stopping = asyncio.create_task(lifespan.__aexit__(None, None, None))
+    for _ in range(20):
+        await asyncio.sleep(0)
+    hold.gate.set()  # the next job of this request would come behind the close
+    with pytest.raises(RuntimeError, match="shutdown"):
+        await call.done()
+    await stopping
+    app.state.worker.shutdown()
+
+    assert hold.opened is True
+    assert call.status == 500
+    assert upstream.sent == []
+    assert gateway._vault is None
+    assert stored_sessions(gateway) == 0
+
+
+@pytest.mark.asyncio
+async def test_a_failed_close_after_the_shutdown_is_not_logged_with_its_text(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(server, "STOP_WAIT_S", 0.05)
+
+    def broken() -> None:
+        hold.block()
+        raise ValueError(f"synthetic {MAIL}")
+
+    app = _app(gateway, Upstream(), tmp_path)
+    monkeypatch.setattr(gateway, "close", broken)
+    async with app.router.lifespan_context(app):
+        pass
+    hold.gate.set()
+    app.state.worker.shutdown()
+    await asyncio.sleep(0.05)
+    gc.collect()
+    await asyncio.sleep(0)
+    monkeypatch.undo()
+
+    assert "vault not closed at shutdown: TimeoutError" in caplog.text
+    assert "synthetic" not in caplog.text and MAIL not in caplog.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", [KEY_A, None])
+async def test_a_value_the_body_teaches_is_refused_in_the_query(
+    gateway: Gateway, tmp_path: Path, key: str | None
+) -> None:
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path)
+    call = await Call(app, _body("Frau Schneider"), key, query="beta=Schneider").done()
+
+    assert call.status == 400
+    assert "Schneider" not in call.text
+    assert upstream.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_value_another_request_teaches_meanwhile_is_refused_in_the_query(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold
+) -> None:
+    scan = server._query_findings
+
+    def holding(*args: Any) -> str:
+        found = scan(*args)
+        hold.block()
+        return found
+
+    monkeypatch.setattr(server, "_query_findings", holding)
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path)
+    late = Call(app, _body("Bitte Schneider kontaktieren"), KEY_A, query="beta=Schneider")
+    await hold.reached()
+    teaching = Call(app, _body("Frau Schneider"), KEY_A)
+    for _ in range(20):
+        await asyncio.sleep(0)
+    hold.gate.set()
+    await teaching.done()
+    await late.done()
+
+    assert hold.opened is True
+    assert (teaching.status, late.status) == (200, 400)
+    assert len(upstream.sent) == 1 and "Schneider" not in upstream.sent[0]
 
 
 @pytest.mark.asyncio

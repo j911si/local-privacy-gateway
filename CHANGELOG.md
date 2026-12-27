@@ -24,6 +24,8 @@ All notable changes to this project are documented in this file. The format foll
   so `pgw` cannot protect it.
 
 ### Fixed
+- The proxy checks the query string again after the body, with the values the body contains. Before,
+  a name in `?beta=` that only the body identified as a name went upstream.
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.
 - `--session-file` and `--out` on the same file are refused; the session id replaced the output. An

@@ -956,7 +956,7 @@ keeps working. Strategies (`PGW_PROXY_SESSION_STRATEGY`):
 | `single` | One fixed key for everything. |
 
 A request session is purged from the vault before the request goes upstream. Its answer is restored
-from a copy of the mappings in memory, which ends with the answer, so a client without a key never sees another client's values.
+from a copy of the mappings in memory, so a client without a key never sees another client's values.
 Its next turn gets new placeholders. Before 0.2.0 all such requests shared one key per process.
 
 The key must match `[A-Za-z0-9._-]{1,64}`; anything else is refused with HTTP 400
