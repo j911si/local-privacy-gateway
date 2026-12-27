@@ -101,12 +101,14 @@ def _many_pins(count: int) -> str:
 
 def _seconds(gateway: Gateway, key: str, text: str) -> float:
     """Mean CPU seconds over calls that together fill MEASURE_SECONDS, each in a new session."""
-    calls, elapsed, started = 0, 0.0, time.process_time()
+    calls, elapsed = 0, 0.0
     while elapsed < MEASURE_SECONDS:
-        out = gateway.session(f"{key}-{calls}").pseudonymize(text)
-        assert "100000" not in out and "200000" not in out
+        session = gateway.session(f"{key}-{calls}")
+        started = time.process_time()
+        out = session.pseudonymize(text)
+        elapsed += time.process_time() - started
         calls += 1
-        elapsed = time.process_time() - started
+        assert "100000" not in out and "200000" not in out
     return elapsed / calls
 
 

@@ -36,10 +36,10 @@ def _read_input(source: str) -> tuple[str, list[str]]:
 
 
 def _same_file(one: Path, other: Path) -> bool:
-    # shortcut: two new names that differ only in case count as different on macOS, resolve there if it matters
     if one.exists() and other.exists():
         return os.path.samefile(one, other)
-    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+    # new names that differ only in case are one file on macOS and Windows; refused everywhere
+    return os.path.realpath(one).casefold() == os.path.realpath(other).casefold()
 
 
 def _refuse_overwriting_session_file(args: argparse.Namespace) -> None:

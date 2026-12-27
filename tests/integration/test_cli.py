@@ -253,7 +253,7 @@ def test_a_value_across_lines_keeps_the_line_ending(
         assert (tmp_path / "back").read_bytes() == expected
 
 
-@pytest.mark.parametrize("target", ["in.txt", "out.txt", "sub/../out.txt"])
+@pytest.mark.parametrize("target", ["in.txt", "out.txt", "OUT.txt", "sub/../out.txt"])
 def test_the_session_file_never_overwrites_the_input_or_the_output(
     gateway_env: dict[str, str], tmp_path: Path, target: str
 ) -> None:
