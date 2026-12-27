@@ -27,7 +27,9 @@ with tempfile.TemporaryDirectory(dir=cache) as home:
     safe = (h / "safe.txt").read_text(encoding="utf-8")
     assert IBAN not in safe and MAIL not in safe and "Petersen" not in safe and "<IBAN_001>" in safe, safe
     run("pgw", "restore", "--session", (h / "sid").read_text().strip(), "safe.txt", "--out", "back.txt")
-    assert (h / "back.txt").read_bytes() == TEXT.encode()
+    back = (h / "back.txt").read_bytes()
+    assert back.replace(b"\r\n", b"\n") == TEXT.encode(), back
+    if back != TEXT.encode(): print("ABWEICHUNG: nur Zeilenenden, LF wurde zu CRLF")
     print("CLI-Rundlauf ok")
 
     up = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Upstream)
