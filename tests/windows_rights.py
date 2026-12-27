@@ -7,7 +7,7 @@ the checks always run there; only the standard-user job sets PGW_TEST_STANDARD_U
 from __future__ import annotations
 
 import os
-import re
+import struct
 import subprocess
 from pathlib import Path
 
@@ -15,6 +15,7 @@ import pytest
 
 ERROR_ACCESS_DENIED = 5
 ERROR_PRIVILEGE_NOT_HELD = 1314
+SID_TYPE_DOMAIN = 3
 
 
 def missing(right: str) -> None:
@@ -51,16 +52,21 @@ def need_share(unc: Path) -> None:
 
 def guest_account() -> str:
     """The local Guest account as icacls takes it; its name depends on the display language."""
-    script = (
-        "[Security.Principal.NTAccount]::new($env:COMPUTERNAME)"
-        ".Translate([Security.Principal.SecurityIdentifier]).Value"
-    )
-    run = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", script], capture_output=True, check=True
-    )
-    machine = run.stdout.decode("ascii").strip()
-    assert re.fullmatch(r"S-1-5-21-\d+-\d+-\d+", machine), machine
-    return f"*{machine}-501"
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)
+    sid, domain = ctypes.create_string_buffer(68), ctypes.create_unicode_buffer(256)
+    sid_size, domain_size, kind = wintypes.DWORD(68), wintypes.DWORD(256), wintypes.DWORD()
+    name = ctypes.c_wchar_p(os.environ["COMPUTERNAME"])
+    sizes = ctypes.byref(sid_size), domain, ctypes.byref(domain_size), ctypes.byref(kind)
+    if not advapi32.LookupAccountNameW(None, name, sid, *sizes):
+        raise ctypes.WinError(ctypes.get_last_error())
+    # the machine itself, not its computer account in a Windows domain
+    assert kind.value == SID_TYPE_DOMAIN, kind.value
+    parts = struct.unpack_from(f"<{sid.raw[1]}I", sid.raw, 8)
+    assert len(parts) == 4 and parts[0] == 21, "not a machine SID"
+    return "*S-1-5-" + "-".join(map(str, parts)) + "-501"
 
 
 def icacls(path: Path, *arguments: str) -> None:
