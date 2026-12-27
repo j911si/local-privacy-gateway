@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, ci-acceleration] # shortcut: remove ci-acceleration before merging
   pull_request:
 
 permissions:
