@@ -15,14 +15,22 @@ The version numbers after 0.2.2 are planning targets, not commitments.
 | 0.2.0 | Public alpha: GitHub release, PyPI package |
 | 0.2.1 | Windows support, resource limits, checks of where private files are, large tool lists |
 | 0.2.2 | Packaging fix, same code as 0.2.1 |
-| 0.2.3 | Open points from 0.2.1 (see below) |
+| 0.2.3 | Line endings, Windows tests, release process, open points from 0.2.1 (see below) |
 | 0.3.0 | International detection and country packs |
 | 0.9.0 | Release candidate |
 | 1.0.0 | Stable, production-ready gateway |
 
 ### 0.2.3: open points from 0.2.1
 
-What 0.2.1 contains is in the [changelog](CHANGELOG.md). Planned for 0.2.3:
+What 0.2.1 contains is in the [changelog](CHANGELOG.md). In progress for 0.2.3, on a branch and not
+released:
+
+- `pgw` keeps line endings, and text through pipes is UTF-8 on Windows as well.
+- Windows tests that run without administrator rights and in any display language.
+- Release process: packages built apart from the tests, their content compared with the tagged
+  commit, and an automatic installation from PyPI on Linux, macOS and Windows after each release.
+
+Planned, not started:
 
 - PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
   closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.

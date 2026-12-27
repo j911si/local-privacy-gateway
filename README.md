@@ -56,7 +56,7 @@ claude --model "sonnet[1m]"
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.2; the [roadmap](ROADMAP.md) has the planned work.
+in 0.2.2; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
 
 | Principle | In 0.2.2 |
 |---|---|
@@ -65,12 +65,12 @@ in 0.2.2; the [roadmap](ROADMAP.md) has the planned work.
 | Privacy by Default | Fail closed when a known value survives. Sensitive findings in fields the proxy cannot change block the request. Tool calls get placeholders unless a rule allows a value. A proxy off loopback needs a token. None of this is a guarantee for data the rules do not describe. |
 | Provider Independent | The library and the CLI work on any text for any model. The proxy speaks the Anthropic Messages API only. |
 | Extensible by Design | Classes, patterns, context words and dictionaries can be added in a YAML layer without code changes. New check-digit validators still need code. |
-| Transparent by Design | A value-free log line per request shows what was replaced and what went out unchecked. The [coverage register](docs/COVERAGE.md) and the [known limits](#known-limits) say what is not found. |
-| Open Source | MIT license. Contributions for new countries and languages: [CONTRIBUTING.md](CONTRIBUTING.md#contributing-a-recognizer). |
+| Transparent by Design | A value-free log line per request shows what was replaced and what went out unchecked. The [coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md) and the [known limits](#known-limits) say what is not found. |
+| Open Source | MIT license. Contributions for new countries and languages: [CONTRIBUTING.md](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md#contributing-a-recognizer). |
 
 The configuration defines 141 entity classes. Many of them are only found behind a label or
 through your own dictionary, and some have no default rule at all. The
-[coverage register](docs/COVERAGE.md) sorts them by evidence.
+[coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md) sorts them by evidence.
 
 ---
 
@@ -260,7 +260,8 @@ Mit freundlichen Grüßen
 ```
 
 The sentence structure survives, the grammatical gender survives in the label, and the same person
-gets the same token in the salutation and in the signature. Restoring is byte-identical:
+gets the same token in the salutation and in the signature. Restoring is byte-identical, line endings
+included:
 
 ```bash
 uv run pgw restore --session "$(cat /tmp/sid)" /tmp/letter.safe.txt --out /tmp/letter.restored.txt
@@ -326,8 +327,11 @@ The examples below use `uv run` in a clone. Leave it out if you installed the pa
 ### What is tested
 
 CI runs the test suite with Python 3.12 on `ubuntu-latest`, `macos-latest` and `windows-latest` for
-every pull request. The Windows port was also run on Windows 11 by its author. Other Python versions
-and other Unix systems are not tested.
+every pull request. A separate Windows job runs the file permission tests as a
+standard user, with the Guest account renamed as on a German Windows. PLUCNT, who wrote the Windows
+port, ran 0.2.1 on Windows 11 with a domain account, without administrator rights and with a German
+display language. FAT and exFAT drives, a running OneDrive client, other Python versions and other
+Unix systems are not tested.
 
 ### Where the state lives
 
@@ -767,7 +771,7 @@ journalctl --user -u privacy-gateway.service -f
 
 #### Hardened variant without `uv run`
 
-[`docs/systemd/privacy-gateway-proxy.service.example`](docs/systemd/privacy-gateway-proxy.service.example)
+[`docs/systemd/privacy-gateway-proxy.service.example`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/systemd/privacy-gateway-proxy.service.example)
 starts `.venv/bin/pgw-proxy serve` directly after a one-time `uv sync --group proxy`, so nothing is
 resolved or downloaded when the service starts. It sets the data paths through `PGW_*` variables,
 uses `UMask=0077` and the sandboxing options a user manager allows (`NoNewPrivileges`,
@@ -1119,10 +1123,10 @@ above; a finding blocks the request with 422 and the request log names the heade
 One proxy can serve several machines on a private network such as Tailscale or WireGuard. Run it
 on one host, bind it to that host's address on the private network and point the
 `ANTHROPIC_BASE_URL` of every client at it. The example unit
-[`docs/systemd/privacy-gateway-proxy.service.example`](docs/systemd/privacy-gateway-proxy.service.example)
+[`docs/systemd/privacy-gateway-proxy.service.example`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/systemd/privacy-gateway-proxy.service.example)
 ships with a loopback bind. Its commented Tailscale variant reads the Tailscale IPv4 address when
 the service starts (`tailscale ip -4`), refuses to start when there is none and listens on that
-address only. Prompt B in [`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md) switches the unit to
+address only. Prompt B in [`docs/AGENT-INSTALL.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/AGENT-INSTALL.md) switches the unit to
 that variant for you, and Prompt C connects a client. The proxy needs an auth token on that
 address.
 
@@ -1535,7 +1539,8 @@ Supporting properties:
 - **`thinking` blocks keep their tokens.** They are signed by Anthropic, so the proxy cannot rewrite
   them. Extended-thinking text you see may contain `<IBAN_001>` instead of the value.
 - **Redaction is irreversible.** A round trip is byte-identical only for documents that contain no
-  `redact` class; everything else comes back with `<CLASS_REDACTED>`.
+  `redact` class; everything else comes back with `<CLASS_REDACTED>`. A file that mixes LF, CRLF or CR,
+  or has every line break inside a replaced value, comes back with LF, and `pgw` prints a warning.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
 - **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
@@ -1545,7 +1550,7 @@ Supporting properties:
   bound the body size and the admitted requests, but pseudonymization has no time budget; the rescan
   stops after 10 s with 503. The default rules run in linear time. A pattern you change in your YAML
   uses the plain regex scan and has no such guarantee. Moving detection off the event loop is
-  [planned](ROADMAP.md).
+  [planned](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md).
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.
@@ -1606,7 +1611,7 @@ Supporting properties:
 - **Countries and languages.** Identifiers of countries other than Germany and the United States
   (French NIR, Spanish DNI, UK National Insurance number and many more) are found only behind a
   label, and labels, salutations and address grammar exist in German and English only. Full list
-  in the [coverage register](docs/COVERAGE.md).
+  in the [coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md).
 - **Plain dates.** A date on its own is not replaced, with or without a year (`14.03.2025`,
   `14.03.`, `2025-03-14`). Only a date in front of a birth marker (`geboren`, `born`,
   `Geburtsdatum`) or a health statement counts as a birth date.
@@ -1627,14 +1632,14 @@ Supporting properties:
 
 ### Further reading
 
-- [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
-- [`docs/reviews/2026-09-23-security-review.md`](docs/reviews/2026-09-23-security-review.md): a
+- [`SECURITY.md`](https://github.com/j911si/local-privacy-gateway/blob/main/SECURITY.md): how to report a vulnerability.
+- [`docs/reviews/2026-09-23-security-review.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/reviews/2026-09-23-security-review.md): a
   full adversarial review with reproduced findings, written in German. Note that it describes the
   state at the time it was written; several findings have since been fixed, and the ones that
   remain are listed above.
-- [`docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md`](docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md)
+- [`docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md)
   (core design spec)
-- [`docs/superpowers/specs/2026-09-23-api-proxy-design.md`](docs/superpowers/specs/2026-09-23-api-proxy-design.md)
+- [`docs/superpowers/specs/2026-09-23-api-proxy-design.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/superpowers/specs/2026-09-23-api-proxy-design.md)
   (proxy design spec)
 
 ---
@@ -1729,7 +1734,7 @@ dictionary entries or give the class a `context_word` that actually appears in y
 
 ## Automated installation with a coding agent
 
-[`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md) holds three prompts for Claude Code, Codex, Cursor
+[`docs/AGENT-INSTALL.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/AGENT-INSTALL.md) holds three prompts for Claude Code, Codex, Cursor
 or a similar agent. Prompt A installs and verifies the gateway on one macOS or Linux machine. Prompt
 B installs one shared proxy on a server that only your private network can reach, and prompt C
 connects another machine to it (see [Sharing one proxy across
@@ -1749,7 +1754,7 @@ uv run pytest tests/unit/test_validators.py -q -k luhn   # one test
 uv run ruff check .                                # lint, line length 100
 ```
 
-Conventions, in short ([`CONTRIBUTING.md`](CONTRIBUTING.md) has the details):
+Conventions, in short ([`CONTRIBUTING.md`](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md) has the details):
 
 - **TDD.** Write the failing test first, then the smallest change that makes it pass.
 - `ruff` defaults, line length 100, type hints everywhere. Docstrings are one line. No comments that
@@ -1778,6 +1783,6 @@ Documentation:
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](https://github.com/j911si/local-privacy-gateway/blob/main/LICENSE).
 
-Security reports: [`SECURITY.md`](SECURITY.md). Contributions: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Security reports: [`SECURITY.md`](https://github.com/j911si/local-privacy-gateway/blob/main/SECURITY.md). Contributions: [`CONTRIBUTING.md`](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md).

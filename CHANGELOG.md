@@ -4,6 +4,31 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased (0.2.3)
+
+### Fixed
+- `pgw pseudonymize` and `pgw restore` keep line endings. On Windows LF became CRLF, on Linux and
+  macOS CRLF became LF, although the README promised a byte-identical round trip. All earlier
+  versions are affected; the proxy is not. Detection works on LF text, as it always did
+  for files and now also for piped text. Two cases still come back with LF, with a warning: a file
+  that mixes line endings, and one in which every line break is inside a replaced value.
+- Text piped into or out of `pgw` is UTF-8 on every system, like files. On Windows it was read in
+  the ANSI code page, which failed on some letters and turned others into different characters.
+- Links in the README work on PyPI.
+
+### Changed
+- The Windows tests no longer need administrator rights or an English display language. They skip a
+  test only when Windows reports the missing right, and CI fails if one of them is skipped where the
+  right is expected. A second CI job runs them as a standard user.
+- Releases are built in a job in which no test has run. The content of both packages is compared
+  with the tagged commit before publishing, and the published files are installed and used on Linux,
+  macOS and Windows afterwards.
+- The JavaScript actions run on Node.js 24, and CI pins all actions to commits too.
+
+### Thanks
+- PLUCNT tested 0.2.1 on Windows 11 with a domain account without administrator rights and with a
+  German display language. That report is the basis of the changes to the Windows tests.
+
 ## 0.2.2 - 2026-12-27
 
 Packaging only, the code is the same as in 0.2.1. 0.2.1 was released on GitHub but not on PyPI.
