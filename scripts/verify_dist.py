@@ -93,6 +93,8 @@ def main(dist: Path) -> None:
         or files != [f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"]
     ):
         fail("metadata does not match pyproject.toml")
+    if f'__version__ = "{project["version"]}"' not in source["privacy_gateway/__init__.py"].decode():
+        fail("__version__ does not match pyproject.toml")
     text = metadata.get_payload(decode=True)
     if text.strip() != source["README.md"].strip():
         fail("the description is not the README of the commit")

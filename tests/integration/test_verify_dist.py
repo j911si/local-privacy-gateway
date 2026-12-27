@@ -26,7 +26,7 @@ def verify(folder: Path) -> subprocess.CompletedProcess[str]:
 
 
 @pytest.fixture
-def project(tmp_path: Path) -> Path:
+def project(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
     """A tiny project with a hand-made wheel and sdist, so no build backend is needed."""
     import base64
     import hashlib
@@ -36,7 +36,7 @@ def project(tmp_path: Path) -> Path:
     files = {
         "LICENSE": "MIT\n",
         "README.md": "Demo\n",
-        "privacy_gateway/__init__.py": "x = 1\n",
+        "privacy_gateway/__init__.py": f'__version__ = "{getattr(request, "param", "1.0")}"\n',
         "pyproject.toml": '[project]\nname = "demo-pkg"\nversion = "1.0"\nrequires-python = ">=3.12"\n'
         'dependencies = ["pyyaml>=6"]\n[project.scripts]\npgw = "privacy_gateway:x"\n',
     }
@@ -91,6 +91,11 @@ def test_matching_packages_pass(project: Path) -> None:
     assert done.returncode == 0, done.stderr
 
 
+@pytest.mark.parametrize("project", ["1.1"], indirect=True)
+def test_another_version_in_the_code_is_refused(project: Path) -> None:
+    assert "__version__ does not match" in verify(project).stderr
+
+
 @pytest.mark.parametrize(
     ("name", "old", "new", "message"),
     [
@@ -107,7 +112,7 @@ def test_a_changed_wheel_is_refused(
     if name.endswith("RECORD"):
         with zipfile.ZipFile(next((project / "dist").glob("*.whl"))) as archive:
             old = archive.read(name).decode()
-        new = old.replace(",6\n", ",7\n", 1)
+        new = old.replace(",20\n", ",21\n", 1)
         assert new != old
     rewrite(project, name, old, new)
     done = verify(project)
