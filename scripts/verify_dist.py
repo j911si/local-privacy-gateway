@@ -92,8 +92,9 @@ def main(dist: Path) -> None:
     if (
         {name: dict(scripts[name]) for name in scripts.sections()}
         != {"console_scripts": project["scripts"]}
-        or not metadata["Metadata-Version"]
-        or (metadata["Name"], metadata["Version"]) != (project["name"], project["version"])
+        or metadata.get_all("Metadata-Version") != ["2.5"]  # what the pinned hatchling writes
+        or metadata.get_all("Name") != [project["name"]]
+        or metadata.get_all("Version") != [project["version"]]
         or sorted(metadata.get_all("Requires-Dist")) != sorted(project["dependencies"])
         or metadata["Requires-Python"] != project["requires-python"]
         or files != [f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"]

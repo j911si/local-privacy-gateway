@@ -1602,7 +1602,7 @@ Supporting properties:
   can still match a token issued earlier; a restored answer can then show that value where the
   model quoted the literal. The same happens to a file you pass to `pgw pseudonymize --session-key`:
   its literal comes back as the value, without a warning. In a session of its own, `pgw restore`
-  stops with an unknown token instead. Nothing leaves your machine through this.
+  stops with an unknown token instead (`strict`), or keeps the literal and reports it (`lenient`). Nothing leaves your machine through this.
 - **Prompt caching.** A new known value changes older messages of the same conversation, which
   invalidates Anthropic's prompt cache for that one request.
 - **Rescan budget.** `PGW_PROXY_RESCAN_BUDGET` is checked between strings; one very long string can
