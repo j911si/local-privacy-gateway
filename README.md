@@ -1208,7 +1208,8 @@ timeout to the upstream is 10 s and starts after detection.
 
 The answers in between are slower, because the thread and the event loop share one interpreter and
 a single pattern search over a long text cannot be interrupted. One run each on the development
-machine, with one synthetic text per request:
+machine, with one synthetic text per request and `PGW_PROXY_RESCAN_BUDGET` raised to 900 (with the
+default of 10 s a large body can end in 503 instead):
 
 | Request being checked | Check | Longest `/health` | Longest `/health` with a stream | Longest gap in that stream |
 |---|---|---|---|---|
@@ -1216,9 +1217,10 @@ machine, with one synthetic text per request:
 | 4 MB | 38 s | 0.6 s | 35 s | 3.2 s |
 
 Before 0.2.4 `/health` and the stream stood still for the whole check. The stream in the table sent
-50 pieces per second. Every restored piece writes a line to the core audit log, and during a check
-each of these writes waits for the worker several times; `/health` waits behind them. So a health
-check with a short timeout can still fail while a large request is checked and an answer streams.
+50 pieces per second. Every restored piece writes a line to the core audit log, and most of the
+wait comes from these writes: with that log off the longest `/health` was 0.2 s at 800 KB and 2.6 s
+at 4 MB. So a health check with a short timeout can still fail while a large request is checked and
+an answer streams.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.

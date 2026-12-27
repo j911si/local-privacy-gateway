@@ -336,7 +336,8 @@ class GatewaySession:
 
     def restore(self, text: str, mode: str | None = None) -> RestoreResult:
         """Map tokens back to the values recorded for this session."""
-        return self.snapshot().restore(text, mode)
+        current = SessionSnapshot(self._gateway, self.session_id, self._entries)
+        return current.restore(text, mode)
 
     def snapshot(self) -> SessionSnapshot:
         """The mappings of this moment, usable from another thread while the session goes on."""
