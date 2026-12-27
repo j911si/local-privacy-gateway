@@ -4,7 +4,60 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## 0.2.0 – 2026-11-28
+## 0.2.1 - 2026-12-27
+
+### Added
+- Windows support for the library, the `pgw` CLI and `pgw-proxy serve` (PR #5, PLUCNT). The
+  vault, its key, the auth token file, audit logs, debug dumps and CLI output files are refused when
+  their ACL lets in anyone but the user, `SYSTEM` and Administrators, or cannot be read, and when
+  they are on a network share, a mapped network drive or a location Windows cannot name.
+- CI job on `windows-latest` that also checks these ACLs on real files, inside and outside the user
+  profile.
+- The vault, its key, the auth token file, audit logs, debug dumps and files written with `--out` or
+  `--session-file` are refused in known cloud-synced folders (all systems) and on network mounts
+  (Linux: every file system type not known to be local; macOS: everything outside the startup disk,
+  external disks included). **If your files are at such a place, the proxy no longer starts: move
+  them to a local disk first.** The README lists what is not recognized.
+- Availability limits: `PGW_PROXY_MAX_BODY_BYTES` (default 32 MiB, now also enforced while a chunked
+  body is read), `PGW_PROXY_MAX_CONCURRENT` (4 slots) and `PGW_PROXY_ADMISSION_WAIT` (60 s). New
+  answers before any upstream call: 408 for a stalled body, 499 when the client has gone, 503
+  `privacy_gateway_busy` with `Retry-After`. Detection still runs on the event loop, so one large
+  request still delays every other request, `/health` included.
+- 401 and 403 answers now write a `proxy_request` line with `verdict: error` and a new `refused`
+  object (`status`, `reason` `auth_missing`/`auth_invalid`/`host_refused`, `method`,
+  `suppressed`), so refused requests are visible in the request log. At most one line per reason,
+  path group and minute, the rest is counted. No token, host or header value is logged.
+
+### Changed
+- README: shorter introduction, architecture diagram, installation steps per system, one list of
+  unsupported cases. The agent prompt is now only in `docs/AGENT-INSTALL.md`.
+- SECURITY.md describes what counts as a vulnerability.
+
+### Fixed
+- A `document` block with a text source inside a `tool_result` is now pseudonymized like one at
+  message level. Before, it went out as an unchecked field: values of a blocking class led to 422,
+  all other personal data in it went out in clear text. Binary documents and images are unchanged.
+- `tool_result` and `tool_use` blocks nested inside a `tool_result` are now pseudonymized like those
+  at message level. Before, blocking classes in them led to 422 and other classes went out in clear
+  text.
+- README, What is transformed: the list of unchanged fields said they are not scanned. They are read
+  by the rescan; only the data of base64 images and documents is not.
+- A digit run made only of zeros no longer counts as a valid card number. Zod writes the nil UUID
+  `00000000-0000-0000-0000-000000000000` into the `pattern` of `format: uuid` schemas, the zeros
+  passed the Luhn check, and with `PGW_PROXY_UNCHECKED_FIELDS=block` every request carrying such a
+  tool definition was refused with 422 (`CREDIT_CARD`). Real card numbers are still detected and
+  still block. Email addresses and tax IDs inside tool descriptions still block with 422; whether
+  tool descriptions may be pseudonymized is an open decision, so the tool contract is unchanged.
+- `docs/AGENT-INSTALL.md`: a `POST /v1/messages` with a non-JSON body returns 400
+  `invalid_request_error`, not 422 (Prompt A).
+- `docs/AGENT-INSTALL.md` and the example systemd unit no longer tell OAuth/subscription users to
+  set `PGW_PROXY_TRANSFORM_SYSTEM=0`. Since 0.2.0 the default works with an OAuth login. With `0`
+  and the default `PGW_PROXY_UNCHECKED_FIELDS=block`, a `/home/<name>/` path in the system prompt
+  blocks every request with 422.
+- README, Access control: Claude Code sends `HEAD /api/hello` without the `x-pgw-auth` header; with
+  a token set it gets 401 and the session goes on.
+
+## 0.2.0 - 2026-11-28
 
 ### Security
 - A run of `github_pat_` followed by a non-ASCII letter made the GitHub token rule quadratic
@@ -157,7 +210,7 @@ All notable changes to this project are documented in this file. The format foll
   Kept at `0`, the unchanged system prompt carries your user name in the working directory and
   the auto-memory path, and every request is blocked with 422.
 
-## 0.1.0 – 2026-09-23
+## 0.1.0 - 2026-09-23
 
 Initial release.
 

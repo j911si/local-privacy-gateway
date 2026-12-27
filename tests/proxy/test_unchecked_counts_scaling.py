@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import time
 
+import pytest
+
 from privacy_gateway_proxy import audit_trail
 from privacy_gateway_proxy.transform import UncheckedRef
 
@@ -22,6 +24,7 @@ def _build(fields: int) -> float:
         best = min(best, time.process_time() - started)
     return best
 
+@pytest.mark.posix_only
 
 def test_counts_scale_linearly() -> None:
     small, large = _build(2_000), _build(8_000)
@@ -46,6 +49,7 @@ def _deep(depth: int) -> float:
         best = min(best, time.process_time() - started)
     return best
 
+@pytest.mark.posix_only
 
 def test_counts_scale_linearly_in_path_depth() -> None:
     small, large = _deep(100), _deep(400)

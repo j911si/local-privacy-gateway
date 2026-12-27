@@ -77,6 +77,9 @@ def time_limit() -> Iterator[None]:
     def expired(signum: int, frame: FrameType | None) -> None:
         raise TimeoutError
 
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
     previous = signal.signal(signal.SIGALRM, expired)
     signal.alarm(SCALE_LIMIT_SECONDS)
     try:

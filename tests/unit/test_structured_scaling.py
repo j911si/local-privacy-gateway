@@ -8,6 +8,8 @@ import signal
 import time
 from collections.abc import Callable
 
+import pytest
+
 from privacy_gateway.config import Config
 from privacy_gateway.detect.structured import StructuredStage, uncontained
 from privacy_gateway.model import Finding, Span
@@ -47,6 +49,7 @@ def best_of_three(scan: Callable[[], object]) -> float:
         timings.append(time.process_time() - started)
     return min(timings)
 
+@pytest.mark.posix_only
 
 def test_a_long_contact_list_scales_linearly(default_config: Config) -> None:
     """Measured without the cyclic GC, whose passes over 20k live findings add noise."""

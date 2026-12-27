@@ -9,7 +9,9 @@ import sys
 from pathlib import Path
 
 from privacy_gateway.api import Gateway
+from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import LeakageError, PrivacyGatewayError, SummaryReport
+from privacy_gateway.windows_acl import refuse_if_open
 
 EXIT_OK = 0
 EXIT_ERROR = 1
@@ -26,8 +28,13 @@ def _read_input(source: str) -> str:
 
 
 def _write_private(target: Path, text: str) -> None:
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    # Windows truncates only after the check, so a refused target keeps its content
+    truncate = 0 if os.name == "nt" else os.O_TRUNC
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | truncate, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8") as handle:
+        refuse_if_open(descriptor, target)
+        if os.name == "nt":
+            handle.truncate()
         handle.write(text)
 
 
@@ -176,6 +183,10 @@ def main(argv: list[str] | None = None) -> int:
     """Run one command and return its process exit code."""
     args = _build_parser().parse_args(argv)
     try:
+        # before anything is read, restored or written, so a refused path leaves nothing behind
+        for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
+            if target is not None:
+                refuse_remote_location(target)
         return COMMANDS[args.command](args)
     except PrivacyGatewayError as exc:
         print(f"error: {exc}", file=sys.stderr)

@@ -72,6 +72,7 @@ def best_of_three(scan: Callable[[], object]) -> float:
     return min(timings)
 
 
+@pytest.mark.posix_only
 @pytest.mark.parametrize("tail", ["x", "x" * 3, ".x" * 4])
 def test_a_value_with_a_long_dot_run_scales_linearly(tail: str) -> None:
     pattern = re.compile(PASS_PW_PATTERN)

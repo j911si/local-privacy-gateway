@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
@@ -19,4 +19,7 @@ jobs:
           python-version: "3.12"
       - run: uv sync --group proxy
       - run: uv run ruff check .
-      - run: uv run pytest -q
+      # first on its own: a broken permission check shows within a minute
+      - if: runner.os == 'Windows'
+        run: uv run pytest -q -rs tests/unit/test_windows_acl.py tests/unit/test_locations.py tests/integration/test_no_network.py
+      - run: uv run pytest -q -rs

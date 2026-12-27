@@ -88,7 +88,8 @@ import os, signal, sys
 from privacy_gateway import Gateway
 gateway = Gateway()
 print(gateway.session("conv").pseudonymize(sys.argv[1]), flush=True)
-os.kill(os.getpid(), signal.SIGKILL)
+# on Windows os.kill ends the process at once with any signal number
+os.kill(os.getpid(), getattr(signal, "SIGKILL", signal.SIGTERM))
 """
 
 
@@ -104,7 +105,8 @@ def test_killed_process_keeps_its_committed_mappings(tmp_path: Path) -> None:
     child = subprocess.run(
         [sys.executable, "-c", CHILD, SECOND], env=env, capture_output=True, text=True, check=False
     )
-    assert child.returncode == -signal.SIGKILL
+    killed = signal.SIGTERM if os.name == "nt" else -signal.SIGKILL
+    assert child.returncode == killed, child.stderr
     sent = child.stdout.strip()
     assert all(value not in sent for value in LOST)
     assert "<IBAN_" in sent and "<EMAIL_" in sent

@@ -1,6 +1,6 @@
 [project]
 name = "privacy-gateway"
-version = "0.2.0"
+version = "0.2.1"
 description = "Offline pseudonymization gateway between documents and external LLMs"
 readme = "README.md"
 license = "MIT"
@@ -12,6 +12,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "License :: OSI Approved :: MIT License",
     "Operating System :: MacOS :: MacOS X",
+    "Operating System :: Microsoft :: Windows",
     "Operating System :: POSIX :: Linux",
     "Programming Language :: Python :: 3.12",
     "Topic :: Security",

@@ -3,18 +3,22 @@
 from __future__ import annotations
 
 import os
-import pwd
 import sys
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 
 import pytest
 
+if sys.platform != "win32":
+    import pwd
+
 APP_DIR = "privacy-gateway"
 HOME_RELATIVE = (".local/state", ".local/share", ".config")
 XDG_NAMES = ("XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CONFIG_HOME")
 WRITE_FLAGS = os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_APPEND | os.O_TRUNC
 WRITE_MODE_CHARS = frozenset("wax+")
+# the profile before any test points USERPROFILE elsewhere
+PROFILE_AT_IMPORT = os.path.expanduser("~")
 
 # event name -> positions of the path arguments that the operation changes
 PATH_EVENTS: dict[str, tuple[int, ...]] = {
@@ -39,8 +43,11 @@ PATH_EVENTS: dict[str, tuple[int, ...]] = {
 
 
 def real_homes(env: Mapping[str, str]) -> tuple[str, ...]:
-    """The account's home from the password database plus the original HOME, if different."""
-    homes = [pwd.getpwuid(os.getuid()).pw_dir]
+    """The account's home (password database, on Windows the profile) plus the original HOME."""
+    if sys.platform == "win32":
+        homes = [PROFILE_AT_IMPORT]
+    else:
+        homes = [pwd.getpwuid(os.getuid()).pw_dir]
     if env.get("HOME"):
         homes.append(env["HOME"])
     return tuple(dict.fromkeys(os.path.realpath(home) for home in homes))

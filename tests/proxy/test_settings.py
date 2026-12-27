@@ -217,6 +217,7 @@ def test_the_auth_token_file_is_read_and_stripped(tmp_path: Path) -> None:
     assert load_settings(env={"PGW_PROXY_AUTH_TOKEN_FILE": str(path)}).auth_token == "tok-from-file"
 
 
+@pytest.mark.posix_only
 @pytest.mark.parametrize("mode", [0o644, 0o640, 0o604, 0o666])
 def test_an_open_token_file_is_an_error(tmp_path: Path, mode: int) -> None:
     path = _token_file(tmp_path, "tok-from-file\n", mode)

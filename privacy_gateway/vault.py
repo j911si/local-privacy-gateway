@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import secrets
@@ -18,8 +19,10 @@ from uuid import uuid4
 from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
+from .locations import refuse_remote_location
 from .model import SessionInfo, VaultEntry, VaultError
 from .tokens import NUMBERED_TOKEN
+from .windows_acl import refuse_if_open, refuse_open_folder
 
 KEY_SIZE = 32
 NONCE_SIZE = 12
@@ -84,6 +87,11 @@ def _base_label(label: str) -> str:
     return label
 
 
+# Windows has no O_NOFOLLOW; O_BINARY stops it from turning \n into \r\n in the key
+_O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_O_BINARY = getattr(os, "O_BINARY", 0)
+
+
 def _ensure_private_parent(path: Path) -> None:
     parent = path.parent
     parent.mkdir(parents=True, exist_ok=True)
@@ -92,19 +100,30 @@ def _ensure_private_parent(path: Path) -> None:
 
 def _restrict(db_path: Path) -> None:
     """Keep the database and its WAL side files readable by the owner only."""
-    for suffix in ("", "-wal", "-shm"):
+    for suffix in ("", "-wal", "-shm", "-journal"):
         side = Path(f"{db_path}{suffix}")
-        if side.exists():
+        if os.name == "nt" and os.path.islink(side):  # also one without a target yet
+            raise PermissionError(errno.EACCES, "a symbolic link is refused", str(side))
+        try:
             os.chmod(side, 0o600)
+            # Windows only: on POSIX closing a second descriptor would drop SQLite's file locks
+            if os.name == "nt":
+                with side.open("rb") as handle:
+                    refuse_if_open(handle.fileno(), side)
+        except FileNotFoundError:
+            continue  # absent, or just removed by another process closing the database
 
 
 def load_or_create_key(path: Path) -> bytes:
     """Return the vault key, creating a new 0600 key file when absent."""
     path = Path(path)
+    refuse_remote_location(path)
     if path.exists():
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+        descriptor = os.open(path, os.O_RDONLY | _O_NOFOLLOW | _O_BINARY)
         try:
-            if os.fstat(descriptor).st_mode & 0o077:
+            refuse_if_open(descriptor, path)
+            # Windows always reports 0o666/0o444, its ACL was checked above
+            if os.name != "nt" and os.fstat(descriptor).st_mode & 0o077:
                 raise VaultError(f"key file permissions are too permissive: {path}")
             key = os.read(descriptor, KEY_SIZE + 1)
         finally:
@@ -114,11 +133,15 @@ def load_or_create_key(path: Path) -> bytes:
         return key
     _ensure_private_parent(path)
     key = secrets.token_bytes(KEY_SIZE)
-    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | _O_BINARY, 0o600)
     try:
-        os.write(descriptor, key)
-    finally:
-        os.close(descriptor)
+        with os.fdopen(descriptor, "wb") as handle:
+            refuse_if_open(descriptor, path)
+            handle.write(key)
+    except BaseException:
+        # no empty key file may stay behind, it would block every later start
+        path.unlink(missing_ok=True)
+        raise
     print(f"privacy-gateway: new vault key created at {path}", file=sys.stderr)
     return key
 
@@ -127,10 +150,14 @@ class Vault:
     """Stores token mappings encrypted per session."""
 
     def __init__(self, db_path: Path, key_file: Path) -> None:
-        self._aesgcm = AESGCM(load_or_create_key(Path(key_file)))
         db_path = Path(db_path)
+        refuse_remote_location(db_path)
+        self._aesgcm = AESGCM(load_or_create_key(Path(key_file)))
         _ensure_private_parent(db_path)
         self._db_path = db_path
+        if os.name == "nt":  # check before SQLite writes anything, its side files included
+            refuse_open_folder(db_path.parent)
+            _restrict(db_path)
         self._conn = sqlite3.connect(db_path, timeout=BUSY_TIMEOUT_MS / 1000)
         self._conn.execute("PRAGMA journal_mode=WAL")
         # ponytail: WAL with NORMAL fsyncs at checkpoints, not per commit; purge checkpoints.

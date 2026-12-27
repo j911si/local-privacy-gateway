@@ -9,10 +9,13 @@ from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from .locations import refuse_remote_location
+from .windows_acl import refuse_if_open
+
 DAILY_FILE = re.compile(r"^audit-(\d{4}-\d{2}-\d{2})\.jsonl$")
 RETENTION_DAYS = 180
 RECORD_VERSION = 2
-APPEND_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | os.O_NOFOLLOW
+APPEND_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
 
 
 class AuditLog:
@@ -97,13 +100,16 @@ class AuditLog:
     def _write(self, event: str, **fields: object) -> None:
         if self._path is None:
             return
+        refuse_remote_location(self._path)
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
         os.chmod(parent, 0o700)
         record = {"ts": datetime.now(UTC).isoformat(), "event": event, **fields}
         descriptor = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        os.fchmod(descriptor, 0o600)
+        if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+            refuse_if_open(descriptor, self._path)
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
 
@@ -125,6 +131,7 @@ class RequestAuditLog:
     def write(self, event: str, fields: dict[str, object]) -> Path:
         """Append one entry to today's file, rotating old files once per day and process."""
         now = self._clock().astimezone(UTC)
+        refuse_remote_location(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
         os.chmod(self.directory, 0o700)
         today = now.date()
@@ -134,8 +141,10 @@ class RequestAuditLog:
         path = self.directory / f"{self._prefix}-{today.isoformat()}.jsonl"
         record = {"v": RECORD_VERSION, "event": event, "ts": now.isoformat(), **fields}
         descriptor = os.open(path, APPEND_FLAGS, 0o600)
-        os.fchmod(descriptor, 0o600)
+        if hasattr(os, "fchmod"):
+            os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+            refuse_if_open(descriptor, path)
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
         return path
 

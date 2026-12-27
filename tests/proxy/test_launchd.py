@@ -78,6 +78,7 @@ def test_plist_path_is_in_launch_agents() -> None:
     assert path == Path.home() / "Library" / "LaunchAgents" / f"{LABEL}.plist"
 
 
+@pytest.mark.posix_only
 def test_install_writes_plist_and_bootstraps(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -97,6 +98,7 @@ def test_install_writes_plist_and_bootstraps(
     assert recorder.calls == [["launchctl", "bootstrap", f"gui/{os.getuid()}", str(target)]]
 
 
+@pytest.mark.posix_only
 def test_uninstall_boots_out_and_removes_plist(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -112,15 +114,15 @@ def test_uninstall_boots_out_and_removes_plist(
     assert recorder.calls == [["launchctl", "bootout", f"gui/{os.getuid()}/{LABEL}"]]
 
 
-def test_uninstall_tolerates_missing_plist(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.posix_only
+def test_uninstall_tolerates_missing_plist(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(launchd, "plist_path", lambda label: tmp_path / "missing.plist")
     monkeypatch.setattr(launchd, "_run", Recorder(returncode=3))
 
     launchd.uninstall(LABEL)
 
 
+@pytest.mark.posix_only
 def test_install_raises_when_launchctl_fails(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -131,6 +133,7 @@ def test_install_raises_when_launchctl_fails(
         launchd.install(LABEL, ARGS, tmp_path / "logs", ENV)
 
 
+@pytest.mark.posix_only
 def test_status_reports_loaded_and_listening(monkeypatch: pytest.MonkeyPatch) -> None:
     recorder = Recorder()
     monkeypatch.setattr(launchd, "_run", recorder)
@@ -171,7 +174,7 @@ def test_program_args_point_at_the_repo_root(tmp_path: Path) -> None:
     args = cli.program_args(tmp_path)
 
     assert args[1:] == ["run", "--project", str(tmp_path), "pgw-proxy", "serve"]
-    assert args[0].endswith("uv")
+    assert Path(args[0]).stem.lower() == "uv"
     assert cli.REPO_ROOT == Path(launchd.__file__).resolve().parent.parent
 
 
@@ -242,7 +245,7 @@ def test_cli_uninstall_launchd(
 
     assert cli.main(["uninstall-launchd", "--label", LABEL]) == 0
     assert removed == [LABEL]
-    assert "removed /p.plist" in capsys.readouterr().out
+    assert f"removed {Path('/p.plist')}" in capsys.readouterr().out
 
 
 def test_log_startup_reports_the_effective_settings(
@@ -259,7 +262,7 @@ def test_log_startup_reports_the_effective_settings(
     assert "upstream=https://u.test" in caplog.text
     assert "transform_system=False" in caplog.text
     assert "placeholder_notice=True" in caplog.text
-    assert "debug_dir=/tmp/d" in caplog.text
+    assert f"debug_dir={Path('/tmp/d')}" in caplog.text
     assert "debug_originals=False" in caplog.text
     assert "non-loopback" not in caplog.text
 

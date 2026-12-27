@@ -65,7 +65,7 @@ def test_changes_below_a_protected_root_are_violations(
     ("event", "args"),
     [
         ("open", ("{root}/audit.jsonl", "r", os.O_RDONLY)),
-        ("open", ("{root}/vault.db", None, os.O_RDONLY | os.O_CLOEXEC)),
+        ("open", ("{root}/vault.db", None, os.O_RDONLY | getattr(os, "O_CLOEXEC", 0))),
         ("open", ("{root}-other/audit.jsonl", "w", 0)),
         ("open", (3, "w", 0)),
         ("os.mkdir", ("/elsewhere/audit", 0o700, None)),
@@ -80,6 +80,7 @@ def test_reads_and_other_paths_are_no_violations(
     filled = tuple(arg.format(root=root) if isinstance(arg, str) else arg for arg in args)
     assert violation(event, filled, (root,)) is None
 
+@pytest.mark.posix_only
 
 def test_a_symlink_into_a_protected_root_is_resolved(root: str, tmp_path: Path) -> None:
     link = tmp_path / "link"

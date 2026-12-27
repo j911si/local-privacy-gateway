@@ -11,7 +11,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
+from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import ConfigError
+from privacy_gateway.windows_acl import refuse_if_open
 from privacy_gateway_proxy.tool_policy import KEEP_TOKEN, ToolRule, check_settings, load_policy
 
 SESSION_STRATEGIES = ("metadata", "header", "single")
@@ -32,6 +34,7 @@ UNCHECKED_FIELDS_ENV = "PGW_PROXY_UNCHECKED_FIELDS"
 UNCHECKED_BLOCK = "block"
 UNCHECKED_ALLOW = "allow"
 UNCHECKED_MODES = (UNCHECKED_BLOCK, UNCHECKED_ALLOW)
+MAX_BODY_BYTES = 32 * 1024 * 1024
 
 
 @dataclass
@@ -58,6 +61,9 @@ class ProxySettings:
     allow_unauthenticated: bool = False
     allow_public_bind: bool = False
     unchecked_fields: str = UNCHECKED_BLOCK
+    max_body_bytes: int = MAX_BODY_BYTES
+    max_concurrent: int = 4
+    admission_wait_s: float = 60.0
 
 
 def audit_dir_for(settings: ProxySettings, env: Mapping[str, str] | None = None) -> Path:
@@ -129,12 +135,20 @@ def is_normal_path(path: str) -> bool:
 
 def _read_token_file(path: Path) -> str:
     try:
-        mode = path.stat().st_mode
-        if mode & (stat.S_IRWXG | stat.S_IRWXO):
-            raise ConfigError(f"auth token file must not be accessible to group or others: {path}")
-        token = path.read_text(encoding="utf-8").strip()
+        refuse_remote_location(path)
+        with path.open(encoding="utf-8") as handle:
+            refuse_if_open(handle.fileno(), path)
+            mode = os.fstat(handle.fileno()).st_mode
+            # Windows always reports 0o666/0o444, its ACL was checked above
+            if os.name != "nt" and mode & (stat.S_IRWXG | stat.S_IRWXO):
+                raise ConfigError(
+                    f"auth token file must not be accessible to group or others: {path}"
+                )
+            token = handle.read().strip()
     except OSError as exc:
-        raise ConfigError(f"auth token file is not readable: {type(exc).__name__}") from None
+        raise ConfigError(
+            f"auth token file is not readable: {type(exc).__name__}: {exc.strerror}"
+        ) from None
     if not token:
         raise ConfigError(f"auth token file is empty: {path}")
     return token
@@ -213,6 +227,17 @@ def load_settings(env: Mapping[str, str] | None = None, **overrides: object) -> 
     unchecked_fields = environment.get(UNCHECKED_FIELDS_ENV)
     if unchecked_fields is not None:
         values["unchecked_fields"] = unchecked_fields
+    for name, env_name, kind in (
+        ("max_body_bytes", "PGW_PROXY_MAX_BODY_BYTES", int),
+        ("max_concurrent", "PGW_PROXY_MAX_CONCURRENT", int),
+        ("admission_wait_s", "PGW_PROXY_ADMISSION_WAIT", float),
+    ):
+        raw = environment.get(env_name)
+        if raw is not None:
+            try:
+                values[name] = kind(raw)
+            except ValueError:
+                raise ConfigError(f"invalid {env_name}: {raw!r}") from None
     audit_dir = environment.get(AUDIT_DIR_ENV)
     if audit_dir:
         values["audit_dir"] = Path(audit_dir)
@@ -229,6 +254,10 @@ def load_settings(env: Mapping[str, str] | None = None, **overrides: object) -> 
     settings = ProxySettings(**values)  # type: ignore[arg-type]
     if not math.isfinite(settings.rescan_budget_s) or settings.rescan_budget_s <= 0:
         raise ConfigError("rescan budget must be a finite number of seconds above zero")
+    if settings.max_body_bytes <= 0 or settings.max_concurrent <= 0:
+        raise ConfigError("PGW_PROXY_MAX_BODY_BYTES and PGW_PROXY_MAX_CONCURRENT must be above zero")
+    if not math.isfinite(settings.admission_wait_s) or settings.admission_wait_s <= 0:
+        raise ConfigError("PGW_PROXY_ADMISSION_WAIT must be a finite number of seconds above zero")
     for path in settings.passthrough_paths:
         if not is_normal_path(path):
             raise ConfigError(f"passthrough path is not a normal absolute path: {path!r}")

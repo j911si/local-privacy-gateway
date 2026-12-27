@@ -31,6 +31,9 @@ def _hard_timeout() -> Iterator[None]:
     def _expired(signum: int, frame: object) -> None:
         raise TimeoutError("leak check exceeded 60s")
 
+    if not hasattr(signal, "SIGALRM"):
+        yield
+        return
     previous = signal.signal(signal.SIGALRM, _expired)
     signal.alarm(60)
     try:

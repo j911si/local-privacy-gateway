@@ -2,30 +2,63 @@
 
 **International by Design. Local by Policy. Privacy by Default.**
 
-A local, offline gateway that removes sensitive data from text before it reaches an external
-LLM and puts it back afterwards. Detection is deterministic and rule-based; every detected value
-is replaced by a reversible token such as `<IBAN_001>`, the mapping is stored AES-256-GCM-encrypted
-in a local SQLite vault, and the pseudonymized text is re-scanned before it is released — if
-anything survived, the run fails closed and produces no output at all. It ships as a Python
-library, a `pgw` CLI, and a local HTTP proxy (`pgw-proxy`) that sits between Claude Code (or any
-Anthropic SDK client) and `api.anthropic.com`. It is **not** an NER model and makes **no
-guarantee** for data shapes its rules do not describe: unknown formats, lowercased names and
-free-form prose about a person are not detected. Because the process is reversible, it is
-pseudonymization, not anonymization — secrets that must never come back use irreversible redaction
-(`<API_KEY_REDACTED>`).
+Replace personal data and secrets with placeholders on your own machine before text goes to an
+external LLM, and put the real values back into the answer.
 
-Tested on macOS and Linux. The library and the `pgw` CLI are plain Python. The bundled service
-installer is launchd-only; a systemd user unit for Linux is documented below, with a Tailscale variant that binds to a private-network address so several machines can share one proxy. Every
-request to `/v1/messages` also writes an audit entry without any values. Per field it says what was replaced
-and what was forwarded unchecked, and it records whether a final rescan of the outgoing body found
-anything.
+```
+You type:            Please pay 120 EUR to DE89 3704 0044 0532 0130 00, regards, Mr John Miller
+The provider sees:   Please pay 120 EUR to <IBAN_001>, regards, Mr <PERSON_MALE_001>
+You read:            the answer with the real values restored
+```
+
+It comes as a Python library, as the `pgw` command line tool, and as `pgw-proxy`, a local HTTP proxy
+between Claude Code (or any Anthropic SDK client) and `api.anthropic.com`.
+
+- **Local.** Detection uses fixed rules, without a model or a cloud service. The core package has no
+  network code, and a test enforces that.
+- **Reversible where you need it.** The mapping is stored in a local vault, encrypted with
+  AES-256-GCM. Passwords, keys and PINs are redacted for good and never stored.
+- **Fail closed.** The outgoing text is scanned a second time. If a known value is left in the part
+  the gateway changed, nothing is sent.
+- **Traceable.** Each proxy request leaves a log line with classes and counts, never values.
+
+The gateway finds what its rules describe. It does not find names in lower case, unusual formats or
+free prose about a person, and images and PDFs pass unchanged. This is pseudonymization, not
+anonymization, and using it does not make a workflow compliant with GDPR or any other law. Read the
+[known limits](#known-limits) first.
+
+| | |
+|---|---|
+| Status | Alpha, version 0.2.1 |
+| Python | 3.12 or newer |
+| Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
+| Languages | Global formats everywhere; names, addresses and labels in German and English |
+| Provider | Library and CLI: any. Proxy: Anthropic Messages API |
+| License | MIT |
+
+## Quick start
+
+```bash
+uv tool install privacy-gateway --with starlette --with uvicorn --with httpx
+pgw-proxy serve                                    # listens on 127.0.0.1:8787
+```
+
+In a second terminal:
+
+```bash
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787
+claude --model "sonnet[1m]"
+```
+
+[Installation](#installation) has the steps for each system, and
+[Pointing a client at it](#pointing-a-client-at-it) explains the `[1m]` suffix.
 
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.0; the [roadmap](ROADMAP.md) has the planned work.
+in 0.2.1; the [roadmap](ROADMAP.md) has the planned work.
 
-| Principle | In 0.2.0 |
+| Principle | In 0.2.1 |
 |---|---|
 | International by Design | Every rule runs on every text; no detector depends on the language of the text. Global formats (IBAN, cards, e-mail, IP addresses, phone numbers with a country code, cloud keys, labelled secrets) work everywhere. Country-specific identifiers and the vocabulary for names, labels and addresses cover German and English only. Country and language packs are planned. |
 | Local by Policy | Detection, the vault and all logs stay on your machine. The core package has no network code, and a test enforces that. The proxy sends only the pseudonymized request to the upstream you configure. |
@@ -43,6 +76,7 @@ through your own dictionary, and some have no default rule at all. The
 
 ## Table of contents
 
+- [Quick start](#quick-start)
 - [Design principles](#design-principles)
 - [How it works](#how-it-works)
 - [Installation](#installation)
@@ -60,17 +94,26 @@ through your own dictionary, and some have no default rule at all. The
 
 ## How it works
 
-```
-ORIGINAL
-   → LOCAL DETECTION
-   → LOCAL PSEUDONYMIZATION
-   → LOCAL LEAKAGE VALIDATION
-   → AI/LLM
-   → LOCAL RESTORATION
-   → OUTPUT
-```
+![Request path from the client through the local proxy to the model provider, and the way back](https://raw.githubusercontent.com/j911si/local-privacy-gateway/main/docs/architecture.svg)
 
-The gateway itself never opens a network connection. A test in
+What happens to one request:
+
+1. The client sends the request to the proxy on your machine. With the library or the CLI, your own
+   code passes the text in.
+2. The rules find values, and each one is replaced by a placeholder. The mapping goes into the vault.
+3. The outgoing body is scanned again. A value left in a field the gateway changes stops the request
+   with HTTP 422. So does a finding of a [blocking class](#unchecked-fields-blocking-classes) in a
+   field it may not change.
+4. Only then does the proxy open a connection to the provider.
+5. Placeholders in the text of the answer are replaced by the real values. Tool calls keep them
+   unless [a rule](#tool-calls-restore-policy) releases a value.
+
+| Component | Job | Network |
+|---|---|---|
+| `privacy_gateway` | detection, replacement, leak check, vault, audit log, `pgw` | none |
+| `privacy_gateway_proxy` | HTTP proxy, streaming, request log, `pgw-proxy` | listens locally, connects to the configured upstream |
+
+The core never opens a network connection itself. A test in
 `tests/integration/test_no_network.py` statically forbids `privacy_gateway` from importing
 `socket`, `http`, `urllib.request`, `requests`, `httpx`, `aiohttp`, `ssl`, `ftplib` or `smtplib`.
 Network code exists only in the separate `privacy_gateway_proxy` package.
@@ -84,7 +127,7 @@ Text runs through a fixed stage order, defined in exactly one place
 |---|---|
 | **Normalization** | NFC per grapheme cluster, `Cf` format characters (zero-width, soft hyphen) dropped, `Zs` separators folded to a plain space. An offset map carries every span back to the original text, so spans stay valid. |
 | **StructuredStage** | Parses first, classifies components second: URLs (host, path, query parameters, embedded credentials, signature parameters), e-mail addresses, JWTs, PEM private-key blocks, database connection strings, HTTP headers and cookies. |
-| **PatternStage** | One regex set per class where a format exists: IBAN, BIC, credit card, IPv4/IPv6, MAC, GPS, phone numbers, dates, tax and social-security IDs, VIN, vehicle registration, cloud keys (`AKIA…`, `ghp_…`, `glpat-…`, `sk-ant-…`, `xox…`). Each candidate must pass its validator — Luhn, IBAN MOD-97, `ipaddress`, VIN check digit, calendar date — or it is dropped. |
+| **PatternStage** | One regex set per class where a format exists: IBAN, BIC, credit card, IPv4/IPv6, MAC, GPS, phone numbers, dates, tax and social-security IDs, VIN, vehicle registration, cloud keys (`AKIA…`, `ghp_…`, `glpat-…`, `sk-ant-…`, `xox…`). Each candidate must pass its validator (Luhn, IBAN MOD-97, `ipaddress`, VIN check digit, calendar date) or it is dropped. |
 | **DictionaryStage** | Exact and case-insensitive multi-word matching against configured lists plus bundled first/last-name and city lists. Bundled name hits are low-confidence candidates; they only become findings when a context rule or correlation confirms them. |
 | **ContextStage** | Deterministic markers: salutations (`Frau`, `Herr`, `Mr`, `Mrs`, `Ms`), `Kundennummer:`, `Konto`, `Vertrag`, `Ticket`, `namespace:`, `pod/`, `password`, `pin`, person labels (`Name:`, `Kontoinhaber`, `Customer:`), a birth date in front of `geboren`/`born`, address grammar, job and department markers. |
 | **`correlate()`** | Gives every occurrence of the same value one `entity_id`, so repeated occurrences share a token. Each spelling of an entity gets its own token (`Anna`, `ANNA` and `anna` are one entity with three tokens), so every occurrence is restored byte for byte. |
@@ -111,8 +154,8 @@ just rows: the connection runs with `PRAGMA secure_delete=ON` and every purge is
 ### Sessions
 
 Every `pseudonymize()` call creates a fresh session (counters restart at `001`), so two documents
-produce no cross-linkable tokens. A **named** session — `Gateway.session(key)`, `pgw pseudonymize
---session-key`, or one conversation in the proxy — keeps its mapping across calls: a value that
+produce no cross-linkable tokens. A named session (`Gateway.session(key)`, `pgw pseudonymize
+--session-key`, or one conversation in the proxy) keeps its mapping across calls: a value that
 already has a token keeps it, new values continue the counter.
 
 ### Policies
@@ -126,7 +169,7 @@ already has a token keeps it, new values continue the counter.
 ### Fail closed
 
 Before any output is returned, the pseudonymized text is re-scanned with the full pipeline and
-searched for every value stored in the session — exact, case-insensitive, whitespace-collapsed
+searched for every value stored in the session: exact, case-insensitive, whitespace-collapsed
 and, for values with at least six digits, digits-only. Every `<…_NNN>` token in the output must
 exist in the session mapping. Any hit raises `LeakageError`, the session is purged and **no text
 is returned**. Any other exception in any stage aborts the same way. The proxy translates this
@@ -228,19 +271,42 @@ diff tests/fixtures/customer_letter_de.txt /tmp/letter.restored.txt   # no outpu
 
 ## Installation
 
-### Requirements
+You need Python 3.12 or newer. The steps use [`uv`](https://docs.astral.sh/uv/), which can also
+install Python for you. The library needs `cryptography` and `pyyaml`; the proxy also needs
+`starlette`, `uvicorn` and `httpx`.
 
-- Python ≥ 3.12
-- [`uv`](https://docs.astral.sh/uv/) (recommended) — `curl -LsSf https://astral.sh/uv/install.sh | sh`, or `brew install uv`
-- Runtime dependencies: `cryptography`, `pyyaml`. The proxy adds `starlette`, `uvicorn`, `httpx`.
+### Linux and macOS
 
-### Clone and install
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh    # or, on macOS: brew install uv
+uv tool install privacy-gateway --with starlette --with uvicorn --with httpx
+pgw --help
+pgw-proxy serve
+```
+
+To start the proxy at login, macOS has [an installer](#as-a-background-service-macos-launchd) and
+Linux [a systemd unit](#as-a-background-service-linux-systemd-user-unit) to copy. Both start it from
+a clone of the repository, see [From source](#from-source).
+
+### Windows (PowerShell)
+
+```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+uv tool install "privacy-gateway>=0.2.1" --with starlette --with uvicorn --with httpx
+pgw --help
+pgw-proxy serve
+```
+
+Versions before 0.2.1 do not run on Windows. There is no service installer, and the files are
+protected differently: read [Windows](#windows) first.
+
+### From source
 
 ```bash
 git clone https://github.com/j911si/local-privacy-gateway.git
 cd local-privacy-gateway
 
-uv sync                  # library + pgw CLI + dev tools (pytest, ruff)
+uv sync                  # library, pgw and the development tools (pytest, ruff)
 uv sync --group proxy    # additionally starlette, uvicorn, httpx for pgw-proxy
 
 uv run pytest -q         # must end in "passed" with no "failed"
@@ -251,11 +317,17 @@ Without `uv`, a virtual environment works too:
 
 ```bash
 python3.12 -m venv .venv && . .venv/bin/activate
-pip install -e .                 # library + pgw
+pip install -e .                      # library and pgw
 pip install starlette uvicorn httpx   # only if you want the proxy
 ```
 
-Everything below that starts with `uv run` then works without the `uv run` prefix.
+The examples below use `uv run` in a clone. Leave it out if you installed the package.
+
+### What is tested
+
+CI runs the test suite with Python 3.12 on `ubuntu-latest`, `macos-latest` and `windows-latest` for
+every pull request. The Windows port was also run on Windows 11 by its author. Other Python versions
+and other Unix systems are not tested.
 
 ### Where the state lives
 
@@ -273,6 +345,63 @@ literal paths, not `XDG_*`-derived, but they follow the XDG layout:
 Both parent directories are created with mode `0700`. The key file is created on first use; back
 it up together with the database, because without the key the vault cannot be decrypted and every
 stored token is lost.
+
+### Where private files may be
+
+The vault, its key, the proxy auth token file, the audit logs, debug dumps and files written with
+`--out` or `--session-file` have to be on a local disk of this machine. On a normal installation the
+defaults above are. Elsewhere the gateway refuses them with an error, and the proxy does not start.
+Existing files are not moved or deleted. Except for network drives on [Windows](#windows), this
+happens before anything is created or read.
+
+- **Cloud-synced folders** (all systems). Recognized are the default folder names of OneDrive,
+  Dropbox, Google Drive, iCloud Drive, Nextcloud and ownCloud, everything below
+  `~/Library/CloudStorage` and `~/Library/Mobile Documents` on macOS, the folders in the `OneDrive*`
+  variables, and folders with a Dropbox or Syncthing marker.
+- **Network drives.** On Linux only known local file system types are accepted, so NFS, SMB, SSHFS
+  and unknown types are refused. On macOS only the startup disk is accepted, because the file system
+  type cannot be read there. External disks and mounted disk images are therefore refused too, even
+  when they are local. For Windows see [below](#windows).
+- **Not recognized:** other sync clients, renamed folders without such a marker, macOS Desktop and
+  Documents synced by iCloud, backup software, and on Linux network block devices (iSCSI, NBD) or an
+  overlay on top of a network share. Keep the defaults if you are not sure.
+
+A shell redirect (`pgw restore ... > file`) is not checked, because the shell opens the file.
+
+### Windows
+
+The library, the `pgw` CLI and `pgw-proxy serve` run on Windows since 0.2.1. `~` is
+`%USERPROFILE%`, so the paths above end up below `C:\Users\<name>\`.
+
+What protects the key differs from macOS and Linux:
+
+- **An ACL check instead of the mode check.** Windows has no POSIX file modes, so `0600`/`0700`
+  above have no effect there. Instead the owner and every allow entry of the file must be your own
+  account, `SYSTEM` or the local Administrators group. Any other account, an unknown kind of entry
+  or an ACL that cannot be read means the file is refused. This covers the vault, its key, the
+  `PGW_PROXY_AUTH_TOKEN_FILE`, the audit logs, debug dumps and files written with `--out` or
+  `--session-file`; nothing is written into a refused file. The proxy checks its log folders and
+  the vault folder before it uses them, and does not start when a log folder is open to others.
+- **Local drives only.** The files of the ACL check are refused on a network share, on a mapped drive
+  and wherever Windows cannot name a local drive. The check follows links to the real location. It
+  runs on the opened file, so Windows does contact the server, and an empty file can stay there.
+- **The profile ACLs protect it.** By default only the user, `SYSTEM` and the local
+  Administrators group can open files below `%USERPROFILE%`, and new files inherit that. Keep the
+  vault, the key and the token file inside the profile: a key moved to another local drive gets that
+  location's ACLs.
+- **Limits.** Local administrators and software running as an administrator or as `SYSTEM`
+  (backup, endpoint agents) can read the key. Use BitLocker so a lost or stolen device does not
+  expose it.
+- **Symbolic links.** Windows has no `O_NOFOLLOW`. The files above are refused when the path itself
+  is a symbolic link.
+- **No service installer.** `pgw-proxy install-launchd` is macOS only, and `pgw-proxy status` only
+  checks the port. Run the proxy in a terminal or as a Task Scheduler task at logon. In PowerShell
+  the client is pointed at it with `$env:ANTHROPIC_BASE_URL = "http://127.0.0.1:8787"`.
+- **Tests.** Tests that need POSIX modes, `O_NOFOLLOW`, launchd or `SIGALRM` are
+  marked `posix_only` and skipped; fixtures that only add a `SIGALRM` time limit run without it.
+  The regex timing checks run at one input size with a limit of 2 s instead of 1 s, and compare two
+  sizes only when a scan takes 0.25 s or more, because Windows counts CPU time in steps of about
+  15.6 ms. CI on macOS and Linux keeps covering the rest.
 
 ### Environment variables
 
@@ -292,9 +421,12 @@ stored token is lost.
 | `PGW_PROXY_PLACEHOLDER_NOTICE` | `1` | `0`/`false`/`no`/`off` suppresses the short notice that explains the placeholder format to the model. |
 | `PGW_PROXY_DEBUG_DIR` | unset | Directory for one JSON dump per transformed request (mode `0600` in a `0700` directory). Contains the **pseudonymized** body. |
 | `PGW_PROXY_RESCAN_BUDGET` | `10` | Seconds the rescan of one request may take; must be finite and above zero. Past it the request fails with 503 and nothing is sent. |
+| `PGW_PROXY_MAX_BODY_BYTES` | `33554432` (32 MiB) | Largest request body the proxy reads, see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may hold a slot at the same time (bodies are read in parallel, detection still runs one request at a time), see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_ADMISSION_WAIT` | `60` | Seconds a request waits for a free slot before it gets 503; finite and above zero. |
 | `PGW_PROXY_PASSTHROUGH_PATHS` | unset (empty) | Comma-separated exact paths that may receive `POST`/`PUT`/`PATCH`/`DELETE` and are forwarded unchanged. Every other such request outside `/v1/messages` and `/v1/messages/count_tokens` gets 422. |
 | `PGW_PROXY_AUTH_TOKEN` | unset | When set, every request except `GET /health` needs the header `x-pgw-auth` with this value, else 401. The header is never forwarded or logged. `install-launchd` refuses this variable; use the file variant. |
-| `PGW_PROXY_AUTH_TOKEN_FILE` | unset | Path to a file holding the token. The file must not be readable by group or others (mode `0600`), else the proxy does not start. Cannot be combined with `PGW_PROXY_AUTH_TOKEN`. |
+| `PGW_PROXY_AUTH_TOKEN_FILE` | unset | Path to a file holding the token. The file must not be readable by group or others (mode `0600`), else the proxy does not start (on Windows its ACL is checked, see [Windows](#windows)). Cannot be combined with `PGW_PROXY_AUTH_TOKEN`. |
 | `PGW_PROXY_UNCHECKED_FIELDS` | `block` | What happens when the rescan finds something in a field the proxy does not transform (`tools`, `thinking`, an untransformed `system`, unknown fields and blocks): `block` refuses the request with 422 `privacy_gateway_leak` before anything is sent when the finding belongs to a [blocking class](#unchecked-fields-blocking-classes); other classes are only reported. `allow` forwards everything unchanged with `verdict: ok_with_unchecked_findings` and a warning at startup (**unsafe**: the found values go upstream in clear text). Any other value stops the start. |
 | `PGW_PROXY_ALLOW_UNAUTHENTICATED` | unset (off) | **Unsafe.** `1`/`true`/`yes`/`on` lets the proxy start on a non-loopback address without an auth token, with a warning in the startup log. Anyone who reaches the port and knows a session key gets that session's original values back. |
 | `PGW_PROXY_ALLOW_PUBLIC_BIND` | unset (off) | **Unsafe.** `1`/`true`/`yes`/`on` lets the proxy bind to a wildcard, public or link-local address or a host name, still only with an auth token. The proxy has no TLS: token, prompts with real values and restored answers cross the network as plain HTTP. The startup log warns. |
@@ -338,7 +470,7 @@ Kundennummer: <CUSTOMER_ID_001>, IBAN <IBAN_001>
 ```
 
 `--session-key KEY` continues a named session instead of creating a new one. The same value then
-keeps its token across runs — and `--report` produces no output, because a continued session has
+keeps its token across runs, and `--report` produces no output, because a continued session has
 no per-run summary:
 
 ```bash
@@ -371,7 +503,7 @@ token, so a token always restores to exactly the text it replaced.
 - **`strict`** (default, configurable via `restore.mode` / `PGW_RESTORE_MODE`): every token must be
   known. An unknown token is an error and aborts with exit code 1. Use it when you must be certain
   the answer contains no invented placeholder.
-- **`lenient`**: also matches tokens the model altered cosmetically — lowercase, without angle
+- **`lenient`**: also matches tokens the model altered cosmetically: lowercase, without angle
   brackets, wrapped in backticks or quotes. Unknown tokens stay in the text and are listed on
   stderr as `unknown tokens: …`. The proxy always restores responses in `lenient` mode so a
   hallucinated placeholder cannot abort an answer.
@@ -392,7 +524,7 @@ error: unknown token: <IBAN_009>
 ### `pgw validate`
 
 Detection report only, nothing is rewritten and nothing is stored. Exit code `2` when anything was
-found, `0` when the text is clean — useful as a pre-commit or CI check.
+found, `0` when the text is clean. That makes it usable as a pre-commit or CI check.
 
 ```bash
 $ uv run pgw validate tests/fixtures/invoice_de.txt
@@ -501,7 +633,7 @@ except (ConfigError, VaultError, RestoreError) as exc:
 
 | Call | Returns | Notes |
 |---|---|---|
-| `Gateway(config=None)` | — | `config` is a path, a `Config` object, or `None` for the layered default. Use it as a context manager or call `close()`. |
+| `Gateway(config=None)` | none | `config` is a path, a `Config` object, or `None` for the layered default. Use it as a context manager or call `close()`. |
 | `gateway.scan(text)` | `DetectionReport` | Detection only. `.counts_by_class()`, `.findings`, `.entities`. |
 | `gateway.pseudonymize(text)` | `PseudonymizeResult` | `.text`, `.session_id`, `.report` (`counts`, `tokens`, `leakage`, `duration_ms`). Creates a fresh session. |
 | `gateway.restore(text, session_id, mode=None)` | `RestoreResult` | `.text`, `.restored_count`, `.unknown_tokens`. `mode` defaults to `restore.mode`. |
@@ -518,13 +650,13 @@ except (ConfigError, VaultError, RestoreError) as exc:
 All of them derive from `PrivacyGatewayError`, so one `except PrivacyGatewayError` catches
 everything.
 
-- **`LeakageError`** — the pseudonymized text still contained something sensitive. `pseudonymize()`
+- **`LeakageError`**: the pseudonymized text still contained something sensitive. `pseudonymize()`
   returns nothing, the session is purged. `exc.leaks` is a list of `Leak(kind, data_class, start,
-  end)` — class names and positions only, never values.
-- **`RestoreError`** — a token could not be restored in `strict` mode, or the mode name is unknown.
-- **`VaultError`** — the vault or its key cannot be read or written: wrong key, key file with
+  end)`: class names and positions, never values.
+- **`RestoreError`**: a token could not be restored in `strict` mode, or the mode name is unknown.
+- **`VaultError`**: the vault or its key cannot be read or written: wrong key, key file with
   group/world permissions, wrong key length, decryption failure.
-- **`ConfigError`** — invalid configuration: unknown key, unknown class category or policy, wrong
+- **`ConfigError`**: invalid configuration: unknown key, unknown class category or policy, wrong
   type, `min_confidence` outside `0..1`, dictionary for a class that does not exist.
 
 Any other exception inside `pseudonymize()` also aborts without producing output, after purging the
@@ -535,8 +667,8 @@ session and writing an `error` audit event.
 ## Proxy for Claude Code and the Anthropic API
 
 `pgw-proxy` runs the gateway as a local HTTP service between an Anthropic API client and
-`api.anthropic.com`. Requests are pseudonymized before they leave the machine; answers — streaming
-or not — are restored before the client sees them.
+`api.anthropic.com`. Requests are pseudonymized before they leave the machine; answers, streaming
+or not, are restored before the client sees them.
 
 ```
 Claude Code ──(real values)──► proxy ──(tokens)──► api.anthropic.com
@@ -581,7 +713,7 @@ installing shell is therefore the configuration of the service:
 PGW_PROXY_AUTH_TOKEN_FILE=~/.config/privacy-gateway/proxy-auth-token uv run pgw-proxy install-launchd
 ```
 
-The command prints the variables it took over. Re-run it after changing one — the plist is
+The command prints the variables it took over. Re-run it after changing one: the plist is
 rewritten from the new environment; it is not merged.
 
 ```bash
@@ -657,7 +789,7 @@ claude --model "sonnet[1m]"
 context window regardless of the model and starts autocompacting early; with a large tool set that
 turns into repeated compaction of the same conversation. `--model "sonnet[1m]"`, `--model
 "opus[1m]"` or `"model": "sonnet[1m]"` in `~/.claude/settings.json` restores the 1M window and
-stops the thrashing. This is a property of the client, not of the proxy — it reproduces against an
+stops the thrashing. This is a property of the client, not of the proxy: it reproduces against an
 unmodified passthrough.
 
 A shell function keeps the private setup separate from your normal `claude`:
@@ -678,18 +810,25 @@ already started; it belongs in the service environment (see above).
 Transformed on `POST /v1/messages` and `POST /v1/messages/count_tokens`:
 
 - **Request:** `system` (string, or the `text` of `type: "text"` blocks), `messages[].content`
-  (string or `text` blocks), `tool_result` content (string or `text` blocks), every string leaf
-  inside `tool_use.input`, and `source.data` of a `document` block whose `source.type` is `text`.
+  (string or `text` blocks), every string leaf inside `tool_use.input`, `source.data` of a
+  `document` block whose `source.type` is `text`, and `tool_result` content, where the same block
+  types are handled the same way at any depth.
 - **Response:** `content[].text`. Placeholders inside `tool_use.input` are restored only where
   the [tool restore policy](#tool-calls-restore-policy) allows it; by default nowhere.
 
-Never touched, forwarded unchanged and **not scanned**:
+Never changed. The rescan reads their text and blocks the request on a
+[blocking class](#unchecked-fields-blocking-classes); values of any other class in them go out in
+**clear text** and are only reported in the request log:
 
-- `thinking` and `redacted_thinking` blocks and their `signature` — Anthropic signs them, so a
+- `thinking` and `redacted_thinking` blocks and their `signature`: Anthropic signs them, so a
   single changed byte invalidates the turn.
-- `image` blocks, and `document` blocks with a base64 or PDF source.
-- Server-side and MCP tool blocks: `server_tool_use`, `mcp_tool_use`, `search_result`.
-- `tools` definitions, `metadata`, `model`, and all headers.
+- Server-side and MCP tool blocks (`server_tool_use`, `mcp_tool_use` and their results),
+  `search_result`, `document` blocks with a `content`, `url` or `file` source, and the `title`,
+  `context` and `citations` of a block.
+- `tools` definitions, `metadata` and `model`.
+
+Never changed and **not readable for the rescan**: base64 data in an `image` or `document` block. It
+is never decoded, `text/plain` included, so any value inside it goes out.
 
 A user name inside a home-directory path is personal data too. `/Users/<name>/`, `/home/<name>/`
 and `C:\Users\<name>\` give a `PERSON_USERNAME` finding for the `<name>` part, so the path comes
@@ -717,9 +856,9 @@ fragment that could be the beginning of a token is kept back until the next delt
 content block and emitted as one delta at `content_block_stop`, after the tool restore policy has
 decided on every placeholder in it, which makes tool calls appear slightly later in the stream
 (typically under a second). Input that does not parse as JSON is forwarded with every placeholder
-kept. Every other event —
+kept. Every other event,
 `message_start`, `ping`, `thinking_delta`, `signature_delta`, `message_delta`, `message_stop`,
-`error` — is forwarded byte-identical.
+`error`, is forwarded byte-identical.
 
 ### Tool calls: restore policy
 
@@ -848,7 +987,7 @@ and never remove them.
 
 A string `content` becomes a block list for this. The block is inserted at most once per request,
 is visible to the model as ordinary conversation content, counts as one more field in the audit
-line, and never goes into `system` — it sits in the messages because an OAuth client's system
+line, and never goes into `system`. It sits in the messages because an OAuth client's system
 prompt cannot be changed (see below). Disable it with `PGW_PROXY_PLACEHOLDER_NOTICE=0`.
 
 ### OAuth / Claude subscription
@@ -954,7 +1093,10 @@ and knows or guesses a session key can have that session's tokens restored. On a
 machine bound to loopback that is acceptable; on a shared machine, set `PGW_PROXY_AUTH_TOKEN_FILE`.
 On any other address (`0.0.0.0`, `[::]`, a LAN or VPN address) the proxy refuses to start without
 a token. The check covers every route except `GET /health`, which answers `{"status":"ok"}` and
-nothing else. `PGW_PROXY_ALLOW_UNAUTHENTICATED=1` overrides the refusal; that setup is unsafe and
+nothing else. Claude Code also sends `HEAD /api/hello` without the `x-pgw-auth` header, so with a
+token set that request gets 401 and nothing goes upstream. In a test on 2026-11-28 the session
+went on normally after it. Each such 401 also writes a request log line (`refused`, see
+[Request log (v2)](#request-log-v2)), at most one per minute. `PGW_PROXY_ALLOW_UNAUTHENTICATED=1` overrides the refusal; that setup is unsafe and
 the startup log says so.
 
 Besides loopback the proxy binds only to explicit private addresses (RFC 1918, `100.64.0.0/10`,
@@ -1019,21 +1161,47 @@ Limits of this setup:
 | 400 | `privacy_gateway_session` | The session key does not match `[A-Za-z0-9._-]{1,64}`. |
 | 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list, or the rules found something in a path segment. Nothing is sent upstream. |
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
-| 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream. |
-| 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. |
-| 413 | `privacy_gateway_too_large` | Request body larger than 32 MiB. |
+| 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream, the body is not read. |
+| 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. Nothing is sent upstream, the body is not read. |
+| 408 | `privacy_gateway_request_timeout` | The request body stopped arriving for `PGW_PROXY_ADMISSION_WAIT` seconds. Nothing is sent upstream. |
+| 413 | `privacy_gateway_too_large` | Request body larger than `PGW_PROXY_MAX_BODY_BYTES` (32 MiB). Nothing is sent upstream. |
 | 422 | `privacy_gateway_rejected` | `POST` to `/v1/messages…` that cannot be transformed: `Content-Encoding` set, or a sub-path such as `/v1/messages/batches`. Also any `POST`/`PUT`/`PATCH`/`DELETE` to another path not listed in `PGW_PROXY_PASSTHROUGH_PATHS`, and a `GET`/`HEAD`/`OPTIONS` with a body. Nothing is sent upstream. |
 | 422 | `privacy_gateway_tool_restore_denied` | `PGW_PROXY_TOOL_RESTORE_ON_DENY=block` and a tool call in a non-streaming answer holds a placeholder that no rule releases. The client gets none of the answer. In a stream the same type arrives as an `error` event. The message lists class names and a count. |
 | 422 | `privacy_gateway_leak` | The leak check, or the rescan of the body about to be sent, found residue in a transformed field, or (with the default `PGW_PROXY_UNCHECKED_FIELDS=block`) a finding of a blocking class in an unchecked field. Nothing is sent upstream. The message lists class names and a count, never values. |
 | 502 | `privacy_gateway_upstream` | The upstream connection failed. |
+| 499 | `privacy_gateway_disconnected` | The client closed the connection before the upstream call. Nothing is sent upstream. |
 | 503 | `privacy_gateway_timeout` | The rescan of the body exceeded `PGW_PROXY_RESCAN_BUDGET`. Nothing is sent upstream. |
+| 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Nothing is sent upstream. |
 
 Upstream status codes and error bodies are passed through unchanged.
 
 ```bash
 $ curl -s -X POST http://127.0.0.1:8787/v1/messages -H 'content-type: application/json' -d 'not json'
-{"type":"error","error":{"type":"privacy_gateway_rejected","message":"request body is not a transformable JSON object"}}
+{"type":"error","error":{"type":"invalid_request_error","message":"request body must be a JSON object"}}
 ```
+
+### Availability limits
+
+The proxy checks the body size against `Content-Length` and again while it reads, so a chunked
+body without `Content-Length` is cut off at the same limit. The default of 32 MiB is the limit the
+proxy had before it became a setting. It leaves room for Claude Code requests that carry about
+830 KB of tool definitions alone plus a long history and images.
+
+A request holds one of `PGW_PROXY_MAX_CONCURRENT` slots from reading its body until the upstream
+call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. A body
+that stops arriving for `PGW_PROXY_ADMISSION_WAIT` seconds gets 408 and frees its slot. Every
+408, 413, 499 and 503 in the table above writes a `proxy_request` line with `verdict: error`, and
+all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
+log (`refused 413 on /v1/messages before the upstream call`).
+
+Detection runs on the event loop. While one large request is checked, `/health` and every other
+request wait: 1 MiB of synthetic prose took about 8 s on the development machine, and `/health`
+answered only after it. The slots limit how many bodies are read at the same time and how long a
+request waits for one; the number of waiting requests is not limited. The slots do not make
+detection parallel and do not keep it from blocking the loop. The connect timeout to the upstream is 10 s and starts after detection.
+
+With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
+`docs/systemd/privacy-gateway-proxy.service.example`.
 
 ### Debug mode
 
@@ -1118,7 +1286,7 @@ Each line lists every field of the request:
   detection finds something that is not a token) or `unknown_token` (a token this session never
   issued).
 - `verdict` is `ok`, `ok_with_unchecked_findings`, `blocked` or `error` (upstream connection
-  failed, rescan timeout, or a request was rejected). `ok_with_unchecked_findings` means nothing
+  failed, rescan timeout, or a request was rejected, including 401 and 403). `ok_with_unchecked_findings` means nothing
   was blocked, but the rescan found something in at least one unchecked field that was forwarded
   (a non-blocking class, a known client value, or anything with
   `PGW_PROXY_UNCHECKED_FIELDS=allow`); look at the `observed` lists of the `unchecked` fields. A request with a body that is not a JSON object, a
@@ -1130,6 +1298,16 @@ Each line lists every field of the request:
   (`#2`, `#3`). The restore removes it again when the key has a reversible token. A redacted key
   keeps the suffix, and a key that already ends in `#2` in your own data can lose it. `coverage` counts values and keys separately as
   `checked_fields` and `checked_keys`, next to `unchecked_fields`.
+- A 401 or 403 adds `refused`: `status`, `reason` (`auth_missing`: no `x-pgw-auth` header or an
+  empty one; `auth_invalid`: a wrong token; `host_refused`: the `Host` header is not loopback),
+  `method` and `suppressed`. The line has `verdict: error`, a `path` shortened like every other
+  path and no query. It never holds the token, a header value, the host, the body or the client
+  address. Per reason and path group (`/v1/messages`, `/v1/messages/count_tokens`, everything
+  else) at most one line is written per 60 seconds; the refusals in between are only counted and
+  appear as `suppressed` in the next line of that group. The count after the last line of a flood
+  shows only with the next refusal and is lost on restart. The same limit applies to the
+  `refused 401 on …` warning in the service log and to the old `audit.jsonl` event. No other line
+  has `refused`.
 - Query strings are forwarded only with the parameters `beta`, `limit`, `before_id` and `after_id`
   and values of letters, digits and `_.:-` (up to 128 characters); anything else is refused with
   HTTP 400. The access log of uvicorn never shows the query.
@@ -1173,7 +1351,7 @@ with an OAuth login). For those the log shows what the rules saw, not that it is
 
 ## Configuration
 
-Load order — each layer overrides the previous one **field by field**, it does not replace whole
+Load order: each layer overrides the previous one **field by field** and does not replace whole
 sections:
 
 1. Bundled `privacy_gateway/data/default_config.yaml`
@@ -1235,7 +1413,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect in 0.2.0
+languages: [de, en]             # reserved: read, but has no effect in 0.2.1
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```
@@ -1280,7 +1458,7 @@ error: 'min_confidence' must be between 0 and 1
 Other cases: `unknown configuration keys in <path>`, `unknown category '…' for class '…'`,
 `unknown policy '…'`, `'patterns' of class '…' must be a list`, `dictionaries for unknown classes:
 […]`, `restore mode must be one of ('strict', 'lenient')`, `config file not found`, `invalid YAML
-in config file`. A typo is always an error and never a silently ignored setting — that is on
+in config file`. A typo is always an error and never a silently ignored setting. That is on
 purpose, because a silently ignored class definition would mean silently disabled protection.
 
 ---
@@ -1300,7 +1478,7 @@ Supporting properties:
   pseudonymized text is re-scanned and searched for every stored value; any hit raises
   `LeakageError` and purges the session.
 - **Never logged.** Findings, detection reports, audit events and exception messages carry class
-  names, spans and counts — never values. The audit log records classes, offsets, lengths and
+  names, spans and counts, never values. The audit log records classes, offsets, lengths and
   counts, not content. Audit records use random ids for correlation, never the session key or the
   vault session id.
 - **No network in the core.** `privacy_gateway` imports no networking module; a test enforces this
@@ -1329,8 +1507,8 @@ Supporting properties:
 ### Known limits
 
 - **Rule-based only.** Regexes, validators, dictionaries and context rules. There is no NER model,
-  so anything the rules do not describe is not found. Classes without a recognizable format —
-  person aliases, customer names, department names — need a dictionary entry or a context marker.
+  so anything the rules do not describe is not found. Classes without a recognizable format
+  (person aliases, customer names, department names) need a dictionary entry or a context marker.
 - **Names need shape.** `Anna Müller` is detected, `anna müller` is not (lowercase), and a bare
   `Müller` without a salutation or a known full name is not. A single first name or a single city
   name on its own falls below `min_confidence` and is dropped, because treating every occurrence of
@@ -1360,14 +1538,14 @@ Supporting properties:
   `redact` class; everything else comes back with `<CLASS_REDACTED>`.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
-- **Availability of the proxy.** Detection runs on the proxy's event loop, so one large request
-  holds every other request and `/health` until it is done (1 MiB of prose about 29 s, measured
-  with a cold vault). Requests that wait longer than the 10 s connect timeout meanwhile fail with
-  502 (11 of 14 in a test with four 256 KiB and ten small requests). Nothing is forwarded in
-  clear text because of it. There is no admission limit and no time budget for the
-  pseudonymization itself (the rescan stops after 10 s with 503), memory grows by about 220 MiB
-  per MiB of input, and a request whose client has disconnected is still sent upstream.
-  Resource limits and parallel requests are the focus of 0.2.1 ([roadmap](ROADMAP.md)).
+- **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
+  a large request is checked, every other request and `/health` wait. 1 MiB of prose took between
+  about 8 s and 29 s in our measurements (29 s with 0.2.0 and a cold vault), so a body near the
+  32 MiB limit holds other sessions for minutes. The [availability limits](#availability-limits)
+  bound the body size and the admitted requests, but pseudonymization has no time budget; the rescan
+  stops after 10 s with 503. The default rules run in linear time. A pattern you change in your YAML
+  uses the plain regex scan and has no such guarantee. Moving detection off the event loop is
+  [planned](ROADMAP.md).
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.
@@ -1414,10 +1592,6 @@ Supporting properties:
   invalidates Anthropic's prompt cache for that one request.
 - **Rescan budget.** `PGW_PROXY_RESCAN_BUDGET` is checked between strings; one very long string can
   run past it. A custom `FQDN` pattern in your YAML falls back to the slower regex scan.
-- **Large requests block the proxy.** Detection runs in the event loop. Measured on the release
-  candidate: about 9 s of CPU per MiB of prose for one request, so a body near the 32 MiB limit
-  holds every other session for minutes. The default rules run in linear time; a pattern you change
-  in your YAML falls back to the plain regex scan and has no such guarantee.
 - **Redacted values live in memory only.** Once a password, PIN or TAN is redacted, later copies in
   the same document or conversation are redacted too. That memory ends with the process and with
   each separate `pgw` call, so a copy in a later CLI call or after a proxy restart is caught only
@@ -1439,25 +1613,35 @@ Supporting properties:
 - **Unknown names without a salutation.** Two capitalized words that are in no bundled list stay
   as they are unless a salutation (`Herr`, `Frau`, `Mr`) stands in front. A person label such as
   `Name:` helps only when the first name is in the bundled list.
-- **Out of scope:** ML/NER models, OCR, binary documents, multi-user vaults, key rotation.
+- **Where files may be.** The check for cloud folders and network drives knows common cases only, see
+  [Where private files may be](#where-private-files-may-be).
+
+### Not supported
+
+- Other provider APIs than the Anthropic Messages API in the proxy, and its Message Batches endpoint.
+- Several users with separate rights on one proxy or vault, and key rotation.
+- TLS on the listener.
+- Text in images, scans, PDFs and other binary documents.
+- ML or NER models.
+- A Windows service installer, and Windows accounts such as LocalService or NetworkService.
 
 ### Further reading
 
-- [`SECURITY.md`](SECURITY.md) — how to report a vulnerability.
-- [`docs/reviews/2026-09-23-security-review.md`](docs/reviews/2026-09-23-security-review.md) — a
+- [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
+- [`docs/reviews/2026-09-23-security-review.md`](docs/reviews/2026-09-23-security-review.md): a
   full adversarial review with reproduced findings, written in German. Note that it describes the
   state at the time it was written; several findings have since been fixed, and the ones that
   remain are listed above.
 - [`docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md`](docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md)
-  — core design spec.
+  (core design spec)
 - [`docs/superpowers/specs/2026-09-23-api-proxy-design.md`](docs/superpowers/specs/2026-09-23-api-proxy-design.md)
-  — proxy design spec.
+  (proxy design spec)
 
 ---
 
 ## Troubleshooting
 
-### HTTP 422 `privacy_gateway_leak` — a request was refused
+### HTTP 422 `privacy_gateway_leak`: a request was refused
 
 This is the fail-closed path doing its job: something in the request still looked sensitive after
 pseudonymization. The request was not sent upstream.
@@ -1517,19 +1701,19 @@ window. Start it as `claude --model "sonnet[1m]"` or put `"model": "sonnet[1m]"`
 
 The vault database and the key file do not belong together. Most often `PGW_VAULT_KEY_FILE` points
 somewhere else than it did when the session was created, or the key file was deleted and silently
-recreated — a fresh key cannot decrypt old sessions. Restore the original key file. Also check the
+recreated: a fresh key cannot decrypt old sessions. Restore the original key file. Also check the
 permissions: a key file readable by group or others is rejected on purpose (`chmod 600`).
 
 ### `error: unknown token: <X_001>` on restore
 
-You are in `strict` mode and the text contains a token this session does not know — because the
+You are in `strict` mode and the text contains a token this session does not know, because the
 model invented it, or because you passed the wrong session id. Check the session id first
 (`pgw vault list`). If the answer legitimately contains invented placeholders, use `--mode lenient`;
 unknown tokens then stay in the text and are listed on stderr.
 
 ### `error: address already in use` on `pgw-proxy serve`
 
-Something already listens on the port — usually an installed launchd or systemd service.
+Something already listens on the port, usually an installed launchd or systemd service.
 `pgw-proxy status` tells you whether the job is loaded; `lsof -nP -iTCP:8787 -sTCP:LISTEN` tells you
 which process it is. Either stop the service or start your foreground instance on another port with
 `--listen 127.0.0.1:8799`.
@@ -1537,7 +1721,7 @@ which process it is. Either stop the service or start your foreground instance o
 ### Nothing gets detected in my documents
 
 Run `pgw validate document.txt` to see what the rules find. If the answer is "nothing", the values
-have no format the rules recognize — customer names, internal project names, hostnames. Add them as
+have no format the rules recognize: customer names, internal project names, hostnames. Add them as
 dictionary entries or give the class a `context_word` that actually appears in your documents. Check
 `min_confidence` too; the default `0.5` is already permissive, and raising it drops more.
 
@@ -1545,184 +1729,14 @@ dictionary entries or give the class a `context_word` that actually appears in y
 
 ## Automated installation with a coding agent
 
-If you use a coding agent (Claude Code, Codex, Cursor or similar), you can hand it the prompt below
-and it will install and verify the gateway end to end without asking questions. The same prompt,
-with a short explanation of what it does and what to check afterwards, lives in
-[`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md).
+[`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md) holds three prompts for Claude Code, Codex, Cursor
+or a similar agent. Prompt A installs and verifies the gateway on one macOS or Linux machine. Prompt
+B installs one shared proxy on a server that only your private network can reach, and prompt C
+connects another machine to it (see [Sharing one proxy across
+machines](#sharing-one-proxy-across-machines)).
 
-Read it before you run it — it installs a background service and appends a shell function to your
-shell profile.
-
-[`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md) holds two more prompts. Prompt B installs one
-shared proxy on a server that only your Tailscale network can reach. Prompt C connects another
-machine's Claude Code to it. Both are described in
-[Sharing one proxy across machines](#sharing-one-proxy-across-machines).
-
-```text
-You are installing the Local Privacy Gateway (https://github.com/j911si/local-privacy-gateway) on
-this machine and verifying that it works. Complete the whole installation autonomously: do not ask
-me any questions, use the defaults stated below for every decision, and report at the end.
-
-ASSUMPTIONS AND DEFAULTS (use these, do not ask):
-- Install directory: $PGW_HOME if that variable is set, otherwise ~/local-privacy-gateway.
-- Proxy listen address: 127.0.0.1:8787.
-- Gateway config directory: ~/.config/privacy-gateway. Vault data: ~/.local/share/privacy-gateway.
-- Model default for the shell function: sonnet[1m]. The [1m] suffix is required, never drop it.
-- OS detection: `uname -s` -> "Darwin" means macOS (use launchd), "Linux" means Linux (use a
-  systemd user unit). Anything else: skip the service step and report it.
-- Login type: API key and OAuth/subscription login both work with the defaults. Do not set
-  PGW_PROXY_TRANSFORM_SYSTEM.
-- Do not modify any existing shell configuration except appending one clearly marked block to the
-  user's shell rc file (~/.zshrc for zsh, ~/.bashrc for bash). Never edit or reorder existing lines.
-- If any step fails, stop, do not improvise a workaround, and report exactly what failed with the
-  command output.
-
-SECURITY RULES (non-negotiable):
-- Never write an API key, token or password into any file, and never echo one.
-- Never set PGW_PROXY_DEBUG_ORIGINALS. It writes untransformed prompts to disk in clear text.
-- Never read, print, copy or back up ~/.config/privacy-gateway/vault.key or any vault.db.
-- Never send a request to api.anthropic.com as part of this installation. All smoke tests are local.
-- If a test fails, report it. Do not edit, skip or weaken tests to make them pass.
-
-STEPS:
-
-1. Check prerequisites.
-   - `git --version` must succeed. If git is missing, install it (macOS: `xcode-select --install`
-     or `brew install git`; Linux: the distribution package manager) and re-check.
-   - The uv installer needs `curl` and, on a minimal Linux, `ca-certificates`. If `curl --version`
-     fails, install both with the distribution package manager first.
-   - `uv --version` must succeed. If uv is missing, install it with
-     `curl -LsSf https://astral.sh/uv/install.sh | sh` (or `brew install uv` on macOS if brew is
-     present), then make sure the uv binary is on PATH for this session
-     (`export PATH="$HOME/.local/bin:$PATH"`) and re-check.
-   - uv provides the Python interpreter; the project requires Python >= 3.12. You do not need a
-     system Python.
-
-2. Clone the repository into the install directory. If the directory already exists and is a git
-   checkout of this repository, run `git pull --ff-only` instead of cloning. If it exists and is
-   something else, stop and report.
-   `git clone https://github.com/j911si/local-privacy-gateway.git <install dir>`
-
-3. Install dependencies from the install directory:
-   `uv sync --group proxy`
-   Expected: uv resolves and installs; the packages starlette, uvicorn and httpx appear.
-
-4. Run the test suite: `uv run pytest -q`
-   Expected: the last line reports passed tests and contains no "failed" and no "error".
-   If anything failed, STOP here and report the failing output. Do not continue.
-
-5. Create the configuration directory and a starter config.
-   - `mkdir -p ~/.config/privacy-gateway && chmod 700 ~/.config/privacy-gateway`
-   - `mkdir -p ~/.local/share/privacy-gateway && chmod 700 ~/.local/share/privacy-gateway`
-   - Create the three empty dictionary files ~/.config/privacy-gateway/customers.txt,
-     domains.txt and hostnames.txt, each containing only the comment line
-     "# one term per line", and chmod 600 each of them.
-   - Write ~/.config/privacy-gateway/config.yaml with mode 600 and exactly this content:
-
-       dictionaries:
-         files:
-           CUSTOMER_NAME: ./customers.txt
-           INTERNAL_DOMAIN: ./domains.txt
-           HOSTNAME: ./hostnames.txt
-
-       restore:
-         mode: lenient
-
-     If config.yaml already exists, do not overwrite it; leave it alone and note this in the report.
-
-6. First run, which creates the vault key. From the install directory:
-   `uv run pgw pseudonymize tests/fixtures/customer_letter_de.txt`
-   Expected on stdout: the letter with tokens such as <ORGANIZATION_NAME_001>, <ADDRESS_001>,
-   <PERSON_FEMALE_001>, <CUSTOMER_ID_001>, <IBAN_001>, <PHONE_001>, <EMAIL_001>. On stderr a line
-   "session: <32 hex characters>". Exit code 0.
-   Then verify with `ls -l ~/.config/privacy-gateway/vault.key` that the key file exists with mode
-   -rw------- (0600). Do not print its content.
-
-7. Install the background service.
-   macOS: from the install directory run
-     `uv run pgw-proxy install-launchd`
-     Expected output: "installed /Users/<you>/Library/LaunchAgents/com.privacy-gateway.proxy.plist",
-     a list of the PGW_* variables taken over, the log directory, and a line
-     "export ANTHROPIC_BASE_URL=http://127.0.0.1:8787".
-   Linux: run `mkdir -p ~/.config/systemd/user`, then write
-   ~/.config/systemd/user/privacy-gateway.service with this content, substituting the
-   real home directory and the absolute path of uv from `command -v uv`:
-
-       [Unit]
-       Description=Local Privacy Gateway proxy
-       After=network.target
-
-       [Service]
-       Type=simple
-       WorkingDirectory=<install dir>
-       ExecStart=<absolute uv path> run --project <install dir> pgw-proxy serve
-       Restart=always
-       RestartSec=2
-       Environment=PATH=<dirname of uv>:/usr/local/bin:/usr/bin:/bin
-       Environment=PGW_PROXY_LISTEN=127.0.0.1:8787
-       Environment=PGW_PROXY_UPSTREAM=https://api.anthropic.com
-
-       [Install]
-       WantedBy=default.target
-
-     Then run
-     `systemctl --user daemon-reload` and `systemctl --user enable --now privacy-gateway.service`.
-   If neither service manager is available, skip this step, and in the report tell the user to run
-   `uv run pgw-proxy serve --listen 127.0.0.1:8787` in the foreground instead.
-
-8. Check the status.
-   `uv run pgw-proxy status`
-   Expected: the label, the plist path, "loaded: yes" on macOS, and
-   "listening on 127.0.0.1:8787: yes". Exit code 0. On Linux use
-   `systemctl --user status privacy-gateway.service` plus
-   `uv run pgw-proxy status --listen 127.0.0.1:8787` (which will report loaded: no, that is correct
-   there, only the listening line matters).
-   If the port does not answer, read the log (macOS:
-   ~/Library/Logs/privacy-gateway/com.privacy-gateway.proxy.err.log; Linux:
-   `journalctl --user -u privacy-gateway.service -n 50`) and report.
-
-9. Local smoke tests. No request reaches Anthropic in any of these.
-   a) `curl -s http://127.0.0.1:8787/health`
-      Expected exactly: {"status":"ok"}
-   b) `curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/v1/messages \
-         -H 'content-type: application/json' -d 'not json'`
-      Expected: 422
-   c) `curl -s -o /dev/null -w '%{http_code}' -X POST http://127.0.0.1:8787/v1/messages \
-         -H 'Host: evil.example' -H 'content-type: application/json' -d '{}'`
-      Expected: 403
-   d) `ls -l ~/.local/state/privacy-gateway/audit/` must list a file `audit-<today, UTC>.jsonl`
-      with mode -rw-------, and `wc -l` on it must be at least 1. The file holds field paths,
-      classes and counts, never content.
-   If a code differs, report the actual code and the response body; do not change the code to make
-   it match.
-
-10. Append the shell function. Detect the shell from $SHELL (zsh -> ~/.zshrc, bash -> ~/.bashrc;
-    if neither, report and skip). If the marker "# >>> local-privacy-gateway >>>" is already
-    present, replace the block between the markers instead of appending a second one. Append:
-
-        # >>> local-privacy-gateway >>>
-        claude-private() {
-          ANTHROPIC_BASE_URL=http://127.0.0.1:8787 \
-          command claude --model "sonnet[1m]" "$@"
-        }
-        # <<< local-privacy-gateway <<<
-
-11. Final report. Print, in this order:
-    - Installed version and commit hash (`git -C <install dir> rev-parse --short HEAD`).
-    - The install directory, the config file, the vault database path and the vault key path.
-    - The result of every smoke test with its actual status code.
-    - How to use it: open a new shell and run `claude-private`.
-    - Where the audit logs are: `~/.local/share/privacy-gateway/audit.jsonl` (events, watch it with
-      `tail -f`) and `~/.local/state/privacy-gateway/audit/` (one file per UTC day with the
-      field-by-field request log; `jq` recipes are in the README section "Checking what was
-      sent").
-    - Uninstall instructions: macOS `uv run pgw-proxy uninstall-launchd`; Linux
-      `systemctl --user disable --now privacy-gateway.service` and delete the unit file; then
-      remove the block between the shell markers, delete the install directory, and — only if the
-      user wants to discard every stored mapping, delete ~/.local/share/privacy-gateway,
-      ~/.local/state/privacy-gateway and ~/.config/privacy-gateway.
-    - Anything you skipped or that failed, stated plainly.
-```
+Read a prompt before you run it: it installs a background service and adds a function to your shell
+profile.
 
 ---
 
@@ -1735,12 +1749,12 @@ uv run pytest tests/unit/test_validators.py -q -k luhn   # one test
 uv run ruff check .                                # lint, line length 100
 ```
 
-Conventions, in short — [`CONTRIBUTING.md`](CONTRIBUTING.md) has the details:
+Conventions, in short ([`CONTRIBUTING.md`](CONTRIBUTING.md) has the details):
 
 - **TDD.** Write the failing test first, then the smallest change that makes it pass.
 - `ruff` defaults, line length 100, type hints everywhere. Docstrings are one line. No comments that
   explain *what* the code does.
-- Values never appear in findings, reports, audit events or exception messages — only class names,
+- Values never appear in findings, reports, audit events or exception messages; these hold only class names,
   spans and counts. A patch that puts a value into a log line will not be merged.
 - Each detection stage receives the accumulated findings read-only and returns **only its new
   findings**. The shared interfaces in `docs/superpowers/plans/2026-09-22-local-privacy-gateway.md`
@@ -1764,6 +1778,6 @@ Documentation:
 
 ## License
 
-MIT — see [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](LICENSE).
 
 Security reports: [`SECURITY.md`](SECURITY.md). Contributions: [`CONTRIBUTING.md`](CONTRIBUTING.md).
