@@ -139,11 +139,11 @@ def _masking_seconds(gateway: Gateway, key: str, values: int, lines: int) -> flo
         while elapsed < MEASURE_SECONDS:
             session._redacted = dict(known)
             masks = session._redacted_spans(text, report, fresh, list(learned))
+            assert len(masks) == len(fresh) == lines
             calls += 1
             elapsed = time.process_time() - started
     finally:
         gc.enable()
-    assert len(masks) == len(fresh) == lines
     return elapsed / calls
 
 
