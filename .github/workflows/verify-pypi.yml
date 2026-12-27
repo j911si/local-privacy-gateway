@@ -1,0 +1,39 @@
+name: Verify PyPI 0.2.2
+# Installs the published package and runs a round trip with synthetic data against a local mock.
+on:
+  push:
+    branches: [verify-pypi-0.2.2]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5.4.2
+        with:
+          enable-cache: false
+      - name: Published files have the approved checksums
+        run: |
+          uvx --no-cache --python 3.12 pip download -q --no-deps --no-cache-dir privacy-gateway==0.2.2 -d dist
+          uvx --python 3.12 python -I -c "import hashlib,pathlib; h=[hashlib.sha256(p.read_bytes()).hexdigest() for p in pathlib.Path('dist').iterdir()]; print(h); assert h==['f0987511060e9e72e9754bfe4e33324de710de3ee6d2a188d7f6e6140162348a']"
+      - name: Install as in the README
+        run: |
+          uv tool install --no-cache --python 3.12 "privacy-gateway>=0.2.1" --with starlette --with uvicorn --with httpx
+          pgw --help
+          pgw-proxy --help
+      - name: CLI and proxy round trip
+        run: |
+          bin="$(uv tool dir)/privacy-gateway/bin"; [ "$RUNNER_OS" = Windows ] && bin="$(uv tool dir | tr '\\' '/')/privacy-gateway/Scripts"
+          uv run --no-project --python 3.12 python funktionstest.py "$bin" 0.2.2
