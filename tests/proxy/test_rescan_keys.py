@@ -5,12 +5,12 @@ from __future__ import annotations
 import gc
 import json
 import signal
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway import Gateway
 from privacy_gateway_proxy import audit_trail, transform
@@ -153,10 +153,10 @@ def _timed(body: dict[str, Any]) -> float:
     gc.disable()
     try:
         for _ in range(3):
-            started = time.process_time()
+            started = cpu_seconds()
             audit_trail.scannable_strings(body)
             transform.collect_unchecked(body)
-            best = min(best, time.process_time() - started)
+            best = min(best, cpu_seconds() - started)
     finally:
         gc.enable()
     return best

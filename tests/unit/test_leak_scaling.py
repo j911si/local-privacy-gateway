@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import random
 import signal
-import time
 from collections.abc import Callable, Iterator, Mapping
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway.classes import ClassRegistry, Policy
 from privacy_gateway.config import Config
@@ -356,10 +356,10 @@ def _many_tokens(n: int) -> tuple[str, dict[str, VaultEntry], DetectionReport]:
 
 def _check_time(n: int, registry: ClassRegistry) -> float:
     text, entries, report = _many_tokens(n)
-    started = time.process_time()
+    started = cpu_seconds()
     with pytest.raises(LeakageError) as caught:
         check_leakage(text, entries, lambda _: report, registry)
-    elapsed = time.process_time() - started
+    elapsed = cpu_seconds() - started
     assert len(caught.value.leaks) == 2 * n
     return elapsed
 

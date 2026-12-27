@@ -52,7 +52,7 @@ jobs:
       - run: uv run --locked ruff check .
       - run: uv run --locked pytest -q
 
-  # The same job that CI ran for this commit on main, before the tag existed.
+  # The same job that CI ran for this commit on main.
   packages:
     needs: test
     uses: ./.github/workflows/packages.yml
@@ -65,7 +65,7 @@ jobs:
       actions: read
       contents: read
     steps:
-      - name: Same bytes as the packages of a CI run on main that succeeded before the tag
+      - name: Same bytes as the packages of a CI run on main that ended before the release was published
         env:
           GH_TOKEN: ${{ github.token }}
           SHA256: ${{ needs.packages.outputs.sha256 }}
@@ -73,10 +73,9 @@ jobs:
           run=$(gh run list -R "$GITHUB_REPOSITORY" --workflow ci.yml --branch main --event push --commit "$GITHUB_SHA" --status success --limit 1 --json databaseId,updatedAt --jq '.[] | "\(.databaseId) \(.updatedAt)"')
           read -r run accepted <<< "$run"
           test -n "$run" || { echo "no successful CI run on main for ${GITHUB_SHA}"; exit 1; }
-          tag=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${GITHUB_REF_NAME}" --jq .object.sha)
-          tagged=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${tag}" --jq .tagger.date)
-          # both are UTC like 2026-12-27T14:21:32Z, so they sort as text
-          [[ $tagged == *Z && $accepted < $tagged ]] || { echo "tagged ${tagged}, CI finished ${accepted}"; exit 1; }
+          # both times come from GitHub, in UTC like 2026-12-27T14:21:32Z, so they sort as text
+          published=$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${GITHUB_REF_NAME}" --jq .published_at)
+          [[ $published == 2*Z && $accepted < $published ]] || { echo "published ${published}, CI ended ${accepted}"; exit 1; }
           gh run download "$run" -R "$GITHUB_REPOSITORY" --name dist --dir ci
           test "$(ls ci | wc -l)" -eq 2
           cd ci && printf '%s\n' "$SHA256" | sha256sum --check --strict

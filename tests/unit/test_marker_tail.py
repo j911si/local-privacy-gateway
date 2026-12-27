@@ -5,10 +5,10 @@ from __future__ import annotations
 import random
 import re
 import signal
-import time
 from collections.abc import Callable, Iterator
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway.config import Config
 from privacy_gateway.detect import context
@@ -106,9 +106,9 @@ def hard_timeout() -> Iterator[None]:
 def best_of_three(scan: Callable[[], object]) -> float:
     timings = []
     for _ in range(3):
-        started = time.process_time()
+        started = cpu_seconds()
         scan()
-        timings.append(time.process_time() - started)
+        timings.append(cpu_seconds() - started)
     return min(timings)
 
 

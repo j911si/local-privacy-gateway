@@ -3,12 +3,12 @@
 from __future__ import annotations
 
 import signal
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway import Gateway
 from privacy_gateway_proxy import audit_trail
@@ -132,9 +132,9 @@ def _timed(data: str) -> float:
     image = _image({"type": "base64", "media_type": "image/png", "data": data})
     best = float("inf")
     for _ in range(3):
-        started = time.process_time()
+        started = cpu_seconds()
         assert not audit_trail._attachment_source(image, ("messages", 0, "content", 0))
-        best = min(best, time.process_time() - started)
+        best = min(best, cpu_seconds() - started)
     return best
 
 @pytest.mark.posix_only

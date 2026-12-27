@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import random
 import signal
-import time
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway.model import Span
 from privacy_gateway.pseudonymize import rewrite
@@ -52,9 +52,9 @@ def _alarm(signum: int, frame: object) -> None:
 def timed(text: str, replacements: list[tuple[Span, str]]) -> float:
     best = float("inf")
     for _ in range(3):
-        started = time.process_time()
+        started = cpu_seconds()
         rewrite(text, replacements)
-        best = min(best, time.process_time() - started)
+        best = min(best, cpu_seconds() - started)
     return best
 
 @pytest.mark.posix_only

@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import time
-
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway_proxy import audit_trail
 from privacy_gateway_proxy.transform import UncheckedRef
@@ -15,13 +14,13 @@ def _build(fields: int) -> float:
     observed = [audit_trail.Hit((f"k{index}", "#key"), "EMAIL", 0, 5) for index in range(fields)]
     best = float("inf")
     for _ in range(3):
-        started = time.process_time()
+        started = cpu_seconds()
         audit_trail.entry(
             session_key="s", path="/v1/messages", streaming=False, duration_ms=0, verdict="ok",
             checked=[], findings=[], unchecked=unchecked, observed=observed, leakage="ok",
             payload=None, rescan=audit_trail.Rescan("findings", observed),
         )
-        best = min(best, time.process_time() - started)
+        best = min(best, cpu_seconds() - started)
     return best
 
 @pytest.mark.posix_only
@@ -40,13 +39,13 @@ def _deep(depth: int) -> float:
     ]
     best = float("inf")
     for _ in range(3):
-        started = time.process_time()
+        started = cpu_seconds()
         audit_trail.entry(
             session_key="s", path="/v1/messages", streaming=False, duration_ms=0, verdict="ok",
             checked=[], findings=[], unchecked=unchecked, observed=observed, leakage="ok",
             payload=None, rescan=audit_trail.Rescan("findings", observed),
         )
-        best = min(best, time.process_time() - started)
+        best = min(best, cpu_seconds() - started)
     return best
 
 @pytest.mark.posix_only

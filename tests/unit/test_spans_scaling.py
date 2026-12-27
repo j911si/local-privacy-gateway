@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import random
 import signal
-import time
 from collections.abc import Iterator
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway.classes import ClassRegistry
 from privacy_gateway.config import Config
@@ -107,9 +107,9 @@ def test_equal_findings_and_empty_spans(default_config: Config) -> None:
 def best(findings: list[Finding], registry: ClassRegistry) -> float:
     timings = []
     for _ in range(3):
-        started = time.process_time()
+        started = cpu_seconds()
         resolve_overlaps(list(findings), registry)
-        timings.append(time.process_time() - started)
+        timings.append(cpu_seconds() - started)
     return min(timings)
 
 

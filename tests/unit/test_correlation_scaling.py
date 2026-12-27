@@ -6,10 +6,10 @@ import copy
 import random
 import signal
 import string
-import time
 from collections.abc import Callable
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway.config import Config
 from privacy_gateway.detect import Pipeline, correlation
@@ -143,9 +143,9 @@ def _expired(signum: int, frame: object) -> None:
 def best_of_two(scan: Callable[[], object]) -> float:
     timings = []
     for _ in range(2):
-        started = time.process_time()
+        started = cpu_seconds()
         scan()
-        timings.append(time.process_time() - started)
+        timings.append(cpu_seconds() - started)
     return min(timings)
 
 

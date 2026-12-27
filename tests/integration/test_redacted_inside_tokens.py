@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import gc
 import signal
-import time
 from collections.abc import Iterator
 from types import FrameType
 
 import pytest
+from cpu_clock import cpu_seconds
 
 from privacy_gateway import Gateway
 from privacy_gateway.pseudonymize import pseudonymize_text
@@ -99,9 +99,9 @@ def _many_pins(count: int) -> str:
 
 def _seconds(gateway: Gateway, key: str, text: str) -> float:
     session = gateway.session(key)
-    started = time.process_time()
+    started = cpu_seconds()
     out = session.pseudonymize(text)
-    elapsed = time.process_time() - started
+    elapsed = cpu_seconds() - started
     assert "100000" not in out and "200000" not in out
     return elapsed
 
@@ -128,9 +128,9 @@ def _masking_seconds(gateway: Gateway, key: str, values: int, lines: int) -> flo
     gc.collect()
     gc.disable()
     try:
-        started = time.process_time()
+        started = cpu_seconds()
         masks = session._redacted_spans(text, report, fresh, list(learned))
-        elapsed = time.process_time() - started
+        elapsed = cpu_seconds() - started
     finally:
         gc.enable()
     assert len(masks) == len(fresh) == lines

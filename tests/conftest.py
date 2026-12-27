@@ -27,7 +27,7 @@ def pytest_configure(config: pytest.Config) -> None:
 @cache
 def _measures_time(module: ModuleType) -> bool:
     try:
-        return "time.process_time()" in inspect.getsource(module)
+        return "cpu_seconds()" in inspect.getsource(module)
     except (OSError, TypeError):
         return False
 
