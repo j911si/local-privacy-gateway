@@ -251,3 +251,38 @@ def test_a_value_across_lines_keeps_the_line_ending(
         run(gateway_env, "restore", "--session", session, str(tmp_path / "safe"), "--out", str(tmp_path / "back"))
         expected = original.replace(ending.encode(), b"\n") if warned else original
         assert (tmp_path / "back").read_bytes() == expected
+
+
+@pytest.mark.parametrize("target", ["in.txt", "out.txt", "sub/../out.txt"])
+def test_the_session_file_never_overwrites_the_input_or_the_output(
+    gateway_env: dict[str, str], tmp_path: Path, target: str
+) -> None:
+    source, out = tmp_path / "in.txt", tmp_path / "out.txt"
+    (tmp_path / "sub").mkdir()
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    result = run(
+        gateway_env, "pseudonymize", str(source), "--out", str(out),
+        "--session-file", str(tmp_path / target),
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "--session-file" in result.stderr
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("command", [("pseudonymize",), ("vault", "list")])
+def test_a_damaged_vault_is_an_error_message_not_a_traceback(
+    gateway_env: dict[str, str], command: tuple[str, ...]
+) -> None:
+    assert run(gateway_env, "pseudonymize", stdin=f"IBAN {IBAN}").returncode == 0
+    vault = Path(gateway_env["PGW_VAULT_DB"])
+    for extra in ("-wal", "-shm"):
+        Path(f"{vault}{extra}").unlink(missing_ok=True)
+    damaged = b"not a database " * 500
+    vault.write_bytes(damaged)
+    result = run(gateway_env, *command, stdin=f"IBAN {IBAN}")
+    assert result.returncode == 1
+    assert result.stderr.startswith("error: ")
+    assert "Traceback" not in result.stderr
+    assert IBAN not in result.stdout + result.stderr
+    assert vault.read_bytes() == damaged

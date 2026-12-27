@@ -21,7 +21,7 @@ GUARD.install()
 
 def pytest_configure(config: pytest.Config) -> None:
     config.pluginmanager.register(GuardPlugin(GUARD), "isolation-guard")
-    config.addinivalue_line("markers", "posix_only: needs POSIX permissions, symlinks or launchd")
+    config.addinivalue_line("markers", "posix_only: needs POSIX permissions, symlinks, launchd or SIGALRM")
 
 
 @cache
@@ -96,7 +96,7 @@ def _private_paths(tmp_path: Path) -> dict[str, str]:
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
     if os.name != "nt":
         return
-    skip = pytest.mark.skip(reason="POSIX permissions, symlinks and launchd are not available on Windows")
+    skip = pytest.mark.skip(reason="POSIX permissions, symlinks, launchd and SIGALRM are not available on Windows")
     for item in items:
         if "posix_only" in item.keywords:
             item.add_marker(skip)

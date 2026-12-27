@@ -6,6 +6,7 @@ import argparse
 import json
 import os
 import re
+import sqlite3
 import sys
 from pathlib import Path
 
@@ -32,6 +33,24 @@ def _read_input(source: str) -> tuple[str, list[str]]:
         with open(source, encoding="utf-8", newline="") as handle:
             raw = handle.read()
     return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw)
+
+
+def _same_file(one: Path, other: Path) -> bool:
+    # shortcut: two new names that differ only in case count as different on macOS, resolve there if it matters
+    if one.exists() and other.exists():
+        return os.path.samefile(one, other)
+    return os.path.normcase(os.path.realpath(one)) == os.path.normcase(os.path.realpath(other))
+
+
+def _refuse_overwriting_session_file(args: argparse.Namespace) -> None:
+    session_file = getattr(args, "session_file", None)
+    if session_file is None:
+        return
+    others = [args.out] if args.out is not None else []
+    if args.file != "-":
+        others.append(Path(args.file))
+    if any(_same_file(session_file, other) for other in others):
+        raise PrivacyGatewayError("--session-file must not be the input file or the --out file")
 
 
 def _write_private(target: Path, text: str) -> None:
@@ -205,12 +224,16 @@ def main(argv: list[str] | None = None) -> int:
         for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
             if target is not None:
                 refuse_remote_location(target)
+        _refuse_overwriting_session_file(args)
         return COMMANDS[args.command](args)
     except PrivacyGatewayError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except OSError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        return EXIT_ERROR
+    except sqlite3.Error as exc:
+        print(f"error: the vault cannot be read or written: {exc}", file=sys.stderr)
         return EXIT_ERROR
 
 
