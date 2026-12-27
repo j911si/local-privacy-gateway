@@ -69,7 +69,7 @@ in 0.2.5; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/mai
 | Transparent by Design | A value-free log line per request shows what was replaced and what went out unchecked. The [coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md) and the [known limits](#known-limits) say what is not found. |
 | Open Source | MIT license. Contributions for new countries and languages: [CONTRIBUTING.md](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md#contributing-a-recognizer). |
 
-The configuration defines 141 entity classes. Many of them are only found behind a label or
+The configuration defines 148 entity classes. Many of them are only found behind a label or
 through your own dictionary, and some have no default rule at all. The
 [coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md) sorts them by evidence.
 
@@ -128,7 +128,7 @@ Text runs through a fixed stage order, defined in exactly one place
 |---|---|
 | **Normalization** | NFC per grapheme cluster, `Cf` format characters (zero-width, soft hyphen) dropped, `Zs` separators folded to a plain space. An offset map carries every span back to the original text, so spans stay valid. |
 | **StructuredStage** | Parses first, classifies components second: URLs (host, path, query parameters, embedded credentials, signature parameters), e-mail addresses, JWTs, PEM private-key blocks, database connection strings, HTTP headers and cookies. |
-| **PatternStage** | One regex set per class where a format exists: IBAN, BIC, credit card, IPv4/IPv6, MAC, GPS, phone numbers, dates, tax and social-security IDs, VIN, vehicle registration, cloud keys (`AKIA…`, `ghp_…`, `glpat-…`, `sk-ant-…`, `xox…`). Each candidate must pass its validator (Luhn, IBAN MOD-97, `ipaddress`, VIN check digit, calendar date) or it is dropped. |
+| **PatternStage** | One regex set per class where a format exists: IBAN, BIC, credit card, IPv4/IPv6, MAC, GPS, phone numbers, dates, tax and social-security IDs, VIN, vehicle registration, German court file numbers, tax numbers (`Steuernummer`), commercial and land register numbers, cloud keys (`AKIA…`, `ghp_…`, `glpat-…`, `sk-ant-…`, `xox…`). Each candidate must pass its validator (Luhn, IBAN MOD-97, `ipaddress`, VIN check digit, calendar date) or it is dropped. |
 | **DictionaryStage** | Exact and case-insensitive multi-word matching against configured lists plus bundled first/last-name and city lists. Bundled name hits are low-confidence candidates; they only become findings when a context rule or correlation confirms them. |
 | **ContextStage** | Deterministic markers: salutations (`Frau`, `Herr`, `Mr`, `Mrs`, `Ms`), `Kundennummer:`, `Konto`, `Vertrag`, `Ticket`, `namespace:`, `pod/`, `password`, `pin`, person labels (`Name:`, `Kontoinhaber`, `Customer:`), a birth date in front of `geboren`/`born`, address grammar, job and department markers. |
 | **`correlate()`** | Gives every occurrence of the same value one `entity_id`, so repeated occurrences share a token. Each spelling of an entity gets its own token (`Anna`, `ANNA` and `anna` are one entity with three tokens), so every occurrence is restored byte for byte. |
@@ -574,7 +574,7 @@ no sensitive data detected
 
 ### `pgw classes`
 
-Every registered class as `name`, `policy`, `priority`, tab-separated. 141 classes with the bundled
+Every registered class as `name`, `policy`, `priority`, tab-separated. 148 classes with the bundled
 defaults; your own configuration adds to and overrides that list.
 
 ```bash
@@ -1616,7 +1616,21 @@ Supporting properties:
   or after up to 40 characters and a `:` or `=` on the same line, so `PIN-Länge: 123456` is redacted
   too. An 11-digit number directly behind `Steuer-ID`, `Steuernummer`, `IdNr`, `TIN` or `Tax ID` is
   replaced without a valid check digit; without such a label the check digit decides. German tax
-  numbers written with slashes are not covered by this rule.
+  numbers (`Steuernummer`) are the class `TAX_NUMBER`: the state formats with slashes on their own;
+  the 13-digit format, the formats with spaces (Hessen, Bremen), Baden-Württemberg's `FFBBB/UUUUP`
+  and Bavarian numbers without the office number only behind `Steuernummer` or `StNr.`.
+- **German court file numbers.** `CASE_NUMBER` matches number/year file numbers with a register
+  code from a fixed list (`IX ZR 123/24`, `1 BvR 2345/23`, `102 Js 12345/25`, `62 VI 1234/24`;
+the codes of the local and regional courts and prosecutors follow the official Aktenordnung,
+codes that read like ordinary words such as `EU` are left out), any register code
+  behind a Roman senate number (`II R 12/22`), a single-letter code (`12 O 3456/25`, `4 K 1234/24`)
+  only within 40 characters after a court word, `Kammer`, `Senat` or `Az.`, and any value behind
+  `Az.`, `Aktenzeichen`, `Geschäftszeichen`, `Unser Zeichen` or `Ihr Zeichen`. A single-letter file
+  number with no such word before it is not found, and a rare register code missing from the list
+  is found only with a label. A citation of a published decision is replaced too. `FEDERAL_CASE_NUMBER` keeps file numbers readable when `BFH`, `BGH`, `BVerfG`,
+  `BVerwG`, `BAG`, `BSG` or `BPatG` stands up to 60 characters before them. It ships disabled,
+  because a firm's own pending case before one of these courts would then stay readable as well;
+  enable it with `FEDERAL_CASE_NUMBER: {enabled: true}` under `classes` in your configuration.
 - **Images, PDFs and base64.** `image` blocks and `document` blocks with a base64 or PDF source
   pass through unchanged, and the `data` of a well-formed base64 source with an allowed media type
   is never scanned. Screenshots and scanned invoices are not protected.

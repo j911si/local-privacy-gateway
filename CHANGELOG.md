@@ -4,6 +4,18 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+### Added
+- German legal identifiers, all tokenized: court file numbers (`CASE_NUMBER`), tax numbers
+  including the state formats with slashes (`TAX_NUMBER`), numbers of the commercial, cooperative,
+  partnership, association and civil-law partnership registers (`HRA`/`HRB`, `GnR`, `PR`, `VR`,
+  `GsR`; `COMMERCIAL_REGISTER_ID`), land register sheets
+  (`LAND_REGISTER_ID`), parcels (`PARCEL_ID`) and cadastral districts (`LAND_REGISTER_DISTRICT`).
+- `FEDERAL_CASE_NUMBER` (policy `ignore`, disabled by default) keeps file numbers of decisions of
+  the federal courts readable when enabled. Off by default because a firm's own pending case before
+  these courts would stay readable too.
+
 ## 0.2.5 - 2026-12-29
 
 ### Fixed
