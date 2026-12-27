@@ -25,6 +25,9 @@ jobs:
   build:
     needs: test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
     outputs:
       sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
@@ -35,12 +38,21 @@ jobs:
       with:
         python-version: '3.12'
         enable-cache: false
-    - run: test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" && test -z "$(git status --porcelain --ignored)"
+    - name: The checkout is the tagged commit and holds nothing else
+      run: 'test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+
+        rest=$(git status --porcelain --ignored)
+
+        test -z "$rest"
+
+        '
     - run: uv build --no-sources --build-constraints build-constraints.txt --require-hashes
     - name: Packages hold exactly the files of the tagged commit
       run: uv run --no-project python -I scripts/verify_dist.py dist
     - id: hashes
       run: '(cd dist && sha256sum -- *) | tee hashes
+
+        test "$(wc -l < hashes)" -eq 2
 
         { echo "sha256<<END"; cat hashes; echo END; } >> "$GITHUB_OUTPUT"
 
@@ -75,7 +87,6 @@ jobs:
     needs: build
     runs-on: ${{ matrix.os }}
     strategy:
-      fail-fast: false
       matrix:
         os:
         - ubuntu-latest
@@ -97,6 +108,7 @@ jobs:
         name: dist
         path: dist/
     - run: ./scripts/install_and_smoke_test.sh dist/*.whl "$(uv version --short)"
+    - run: ./scripts/install_and_smoke_test.sh dist/*.tar.gz "$(uv version --short)"
     - name: By name, from the built files
       env:
         UV_FIND_LINKS: dist
