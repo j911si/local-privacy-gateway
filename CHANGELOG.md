@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.2 - 2026-12-27
+
+Packaging only, the code is the same as in 0.2.1. 0.2.1 was released on GitHub but not on PyPI.
+
+### Fixed
+- The source package no longer contains the cache of the test library (`.hypothesis/`), which the
+  release job left behind when it ran the tests before the build. The 0.2.0 source package has
+  38 of these files: constants from the public source code, no user data.
+- The release job stops if the source package holds anything that is not in the repository.
+
 ## 0.2.1 - 2026-12-27
 
 ### Added
