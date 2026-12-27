@@ -69,4 +69,6 @@ jobs:
       # on Windows git checks out CRLF, the released files are built on Linux
       - if: runner.os != 'Windows'
         run: uv run --no-project python -I scripts/verify_dist.py dist
+      # the same two steps as in release.yml
       - run: ./scripts/install_and_smoke_test.sh dist/*.whl "$(uv version --short)"
+      - run: ./scripts/install_and_smoke_test.sh dist/*.tar.gz "$(uv version --short)"

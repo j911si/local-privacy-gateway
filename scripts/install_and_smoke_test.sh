@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Install a wheel or a requirement such as privacy-gateway==1.2.3 into a new environment and use it.
-# Usage: install_and_smoke_test.sh <wheel or requirement> <expected version>
+# Install a wheel, an sdist or a requirement such as privacy-gateway==1.2.3 into a new environment and use it.
+# Usage: install_and_smoke_test.sh <wheel, sdist or requirement> <expected version>
 set -euo pipefail
 folder=$(mktemp -d)
 uv venv -q --no-project --python 3.12 "$folder/venv"
