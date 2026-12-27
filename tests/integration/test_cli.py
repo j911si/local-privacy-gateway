@@ -358,6 +358,41 @@ def test_standard_output_never_goes_into_the_input_file(
     assert source.read_text(encoding="utf-8") == made.stdout
 
 
+@pytest.mark.parametrize("mode", ["r+b", "ab"])
+@pytest.mark.parametrize("with_stdout", [False, True])
+@pytest.mark.parametrize("command", ["pseudonymize", "restore"])
+def test_no_message_goes_into_the_input_file(
+    gateway_env: dict[str, str], tmp_path: Path, command: str, with_stdout: bool, mode: str
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    args = [command, str(source)] + (["--session", "x"] if command == "restore" else [])
+    with source.open(mode) as write:
+        result = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args],
+            env={**os.environ, **gateway_env}, stdin=subprocess.DEVNULL, check=False,
+            stdout=write if with_stdout else subprocess.DEVNULL, stderr=write,
+        )  # fmt: skip
+    assert result.returncode == 1
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+@pytest.mark.parametrize("session_file", ["missing/id", "folder"])
+def test_an_unusable_session_file_keeps_the_existing_output(
+    gateway_env: dict[str, str], tmp_path: Path, session_file: str
+) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("before", encoding="utf-8")
+    (tmp_path / "folder").mkdir()
+    result = run(
+        gateway_env, "pseudonymize", "--out", str(saved), "--session-file",
+        str(tmp_path / session_file), stdin=f"IBAN {IBAN}",
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert saved.read_text(encoding="utf-8") == "before"
+
+
 def test_the_open_file_is_compared_before_it_is_emptied(tmp_path: Path) -> None:
     source = tmp_path / "in.txt"
     source.write_text("before", encoding="utf-8")
@@ -389,10 +424,10 @@ def test_the_session_file_never_overwrites_the_output(
     assert not same or "--session-file" in result.stderr
     if same and exists:
         assert out.read_text(encoding="utf-8") == "before"
-    elif out.exists():  # refused only when the second file was opened: the output is complete
-        assert "<IBAN_001>" in out.read_text(encoding="utf-8")
+    elif same:  # refused at the latest when both files are open, before anything is written
+        assert not out.exists() or out.read_text(encoding="utf-8") == ""
     else:
-        assert same
+        assert out.read_text(encoding="utf-8") == "IBAN <IBAN_001>"
     if not same:
         session_id = result.stderr.rsplit("session: ", 1)[1].strip()
         assert session_file.read_text(encoding="utf-8") == session_id
@@ -459,6 +494,7 @@ def test_a_damaged_vault_is_an_error_message_not_a_traceback(
     [
         "UPDATE sessions SET created_at = CAST(x'53454e54494e454cff' AS TEXT)",
         "UPDATE mappings SET attributes_json = '{SENTINEL'",
+        f"UPDATE mappings SET attributes_json = '{'[' * 10_000}'",
         "UPDATE mappings SET nonce = x'53'",
         "UPDATE mappings SET nonce = 'SENTINEL'",
     ],

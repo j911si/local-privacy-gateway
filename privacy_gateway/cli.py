@@ -9,6 +9,8 @@ import re
 import sqlite3
 import stat
 import sys
+from collections.abc import Iterator
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from typing import TextIO
 
@@ -75,26 +77,43 @@ def _refuse_overwriting(args: argparse.Namespace) -> None:
         raise PrivacyGatewayError(f"--session-file is the file behind {first_name}, choose another file")
 
 
-def _write_private(
-    target: Path, text: str, *protected: os.stat_result | None, option: str = "--out"
-) -> os.stat_result:
-    """Write `target` unless it is one of the `protected` files; return the file written."""
+def _messages_hit_a_file(args: argparse.Namespace) -> bool:
+    """Whether standard error goes into the input or a named output, where a message does harm."""
+    errors = _redirected_file(sys.stderr)
+    if errors is None:
+        return False
+    source = _redirected_file(sys.stdin) if args.file == "-" else _stat(args.file)
+    named = (args.out, getattr(args, "session_file", None))
+    files = (source, *(None if path is None else _stat(path) for path in named))
+    return any(found is not None and os.path.samestat(errors, found) for found in files)
+
+
+@contextmanager
+def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[TextIO]:
+    """Open `target` for writing with its content intact, unless it is a `protected` file."""
     descriptor = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
-        # truncated only after the checks, so a refused target keeps its content
         refuse_if_open(descriptor, target)
         opened = os.fstat(descriptor)
         if any(other is not None and os.path.samestat(opened, other) for other in protected):
-            raise PrivacyGatewayError(f"{option} is the input or the other output, choose another file")
-        if stat.S_ISREG(opened.st_mode):
-            handle.truncate()
-        handle.write(text)
-    return opened
+            raise PrivacyGatewayError("the input, --out and --session-file must be different files")
+        yield handle
+
+
+def _replace_content(handle: TextIO, text: str) -> None:
+    if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+        handle.truncate()
+    handle.write(text)
+
+
+def _write_private(target: Path, text: str, *protected: os.stat_result | None) -> None:
+    with _open_private(target, *protected) as handle:
+        _replace_content(handle, text)
 
 
 def _write_output(
-    target: Path | None, text: str, endings: list[str], source: os.stat_result | None
-) -> os.stat_result | None:
+    target: Path | None, text: str, endings: list[str], *protected: os.stat_result | None
+) -> None:
     if len(LINE_ENDING.findall(text)) == len(endings):  # none was inside a value, so they pair up
         original = iter(endings)
         text = LINE_ENDING.sub(lambda _: next(original), text)
@@ -106,8 +125,8 @@ def _write_output(
     if target is None:
         sys.stdout.reconfigure(encoding="utf-8", newline="")
         sys.stdout.write(text)
-        return None
-    return _write_private(target, text, source)
+        return
+    _write_private(target, text, *protected)
 
 
 def _write_report(report_format: str | None, report: SummaryReport) -> None:
@@ -147,14 +166,16 @@ def _pseudonymize(args: argparse.Namespace) -> int:
             )
             return EXIT_FAIL_CLOSED
         _refuse_overwriting(args)
-        written = _write_output(args.out, output, endings, source)
-        if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
-            print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
-        print(f"session: {session_id}", file=sys.stderr)
-        if args.session_file is not None:
-            _write_private(
-                args.session_file, session_id, source, written, option="--session-file"
-            )
+        # opened before the output is replaced, so an unusable session file costs nothing
+        id_file = nullcontext() if args.session_file is None else _open_private(args.session_file, source)
+        with id_file as handle:
+            held = None if handle is None else os.fstat(handle.fileno())
+            _write_output(args.out, output, endings, source, held)
+            if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
+                print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
+            print(f"session: {session_id}", file=sys.stderr)
+            if handle is not None:
+                _replace_content(handle, session_id)
         if report is not None:
             _write_report(args.report, report)
     return EXIT_OK
@@ -254,6 +275,8 @@ def main(argv: list[str] | None = None) -> int:
     """Run one command and return its process exit code."""
     args = _build_parser().parse_args(argv)
     try:
+        if args.command in ("pseudonymize", "restore") and _messages_hit_a_file(args):
+            return EXIT_ERROR
         # before anything is read, restored or written, so a refused path leaves nothing behind
         for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
             if target is not None:

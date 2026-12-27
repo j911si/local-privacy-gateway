@@ -422,7 +422,7 @@ class Vault:
         for token, data_class, nonce, ciphertext, attributes_json in mappings:
             try:
                 attributes = json.loads(attributes_json)
-            except (TypeError, ValueError):
+            except (TypeError, ValueError, RecursionError):
                 raise VaultError("stored attributes are damaged") from None
             entries[token] = VaultEntry(
                 value=self._decrypt(nonce, ciphertext, f"{session_id}|{token}"),
