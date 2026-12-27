@@ -36,7 +36,8 @@ def symlink(link: Path, target: Path, *, directory: bool = False) -> None:
 def need_restore_privilege() -> None:
     """Privilege names are the same in every display language."""
     listed = subprocess.run(["whoami", "/priv"], capture_output=True, check=True).stdout
-    assert b"SeChangeNotifyPrivilege" in listed, "no privilege list"  # every account has it
+    if b"SeChangeNotifyPrivilege" not in listed:  # every account has it
+        pytest.fail("whoami returned no privilege list")
     if b"SeRestorePrivilege" not in listed:
         missing("SeRestorePrivilege (administrator)")
 

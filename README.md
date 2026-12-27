@@ -1540,7 +1540,7 @@ Supporting properties:
   them. Extended-thinking text you see may contain `<IBAN_001>` instead of the value.
 - **Redaction is irreversible.** A round trip is byte-identical only for documents that contain no
   `redact` class; everything else comes back with `<CLASS_REDACTED>`. A file that mixes LF, CRLF or CR,
-  or has every line break inside a replaced value, comes back with LF, and `pgw` prints a warning.
+  or a CRLF or CR file with every line break inside a replaced value, comes back with LF, and `pgw` prints a warning.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
 - **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
