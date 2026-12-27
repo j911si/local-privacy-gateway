@@ -30,7 +30,12 @@ jobs:
       # first on its own: a broken permission check shows within a minute
       - if: runner.os == 'Windows'
         run: uv run pytest -q -rs tests/unit/test_windows_acl.py tests/unit/test_locations.py tests/integration/test_no_network.py
-      - run: uv run pytest -q -rs
+      - run: uv run pytest -q -rs --junitxml=junit.xml
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: junit-${{ matrix.os }}
+          path: junit.xml
 
   # The same checks as an account without administrator rights, with the Guest account renamed as
   # on a German Windows. Tests skipped here for a missing right have to run in the job above.
