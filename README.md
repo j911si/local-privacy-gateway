@@ -427,7 +427,7 @@ What protects the key differs from macOS and Linux:
 | `PGW_PROXY_DEBUG_DIR` | unset | Directory for one JSON dump per transformed request (mode `0600` in a `0700` directory). Contains the **pseudonymized** body. |
 | `PGW_PROXY_RESCAN_BUDGET` | `10` | Seconds the rescan of one request may take; must be finite and above zero. Past it the request fails with 503 and nothing is sent. |
 | `PGW_PROXY_MAX_BODY_BYTES` | `33554432` (32 MiB) | Largest request body the proxy reads, see [Availability limits](#availability-limits). Must be above zero. |
-| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may hold a slot at the same time (bodies are read in parallel, detection still runs one request at a time), see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may hold a slot at the same time (bodies are read in parallel, detection runs in one worker thread, one request at a time), see [Availability limits](#availability-limits). Must be above zero. |
 | `PGW_PROXY_ADMISSION_WAIT` | `60` | Seconds a request waits for a free slot before it gets 503; finite and above zero. |
 | `PGW_PROXY_PASSTHROUGH_PATHS` | unset (empty) | Comma-separated exact paths that may receive `POST`/`PUT`/`PATCH`/`DELETE` and are forwarded unchanged. Every other such request outside `/v1/messages` and `/v1/messages/count_tokens` gets 422. |
 | `PGW_PROXY_AUTH_TOKEN` | unset | When set, every request except `GET /health` needs the header `x-pgw-auth` with this value, else 401. The header is never forwarded or logged. `install-launchd` refuses this variable; use the file variant. |
@@ -1200,11 +1200,25 @@ that stops arriving for `PGW_PROXY_ADMISSION_WAIT` seconds gets 408 and frees it
 all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
 log (`refused 413 on /v1/messages before the upstream call`).
 
-Detection runs on the event loop. While one large request is checked, `/health` and every other
-request wait: 1 MiB of synthetic prose took about 8 s on the development machine, and `/health`
-answered only after it. The slots limit how many bodies are read at the same time and how long a
-request waits for one; the number of waiting requests is not limited. The slots do not make
-detection parallel and do not keep it from blocking the loop. The connect timeout to the upstream is 10 s and starts after detection.
+Detection runs in one worker thread, one request at a time. While one large request is checked,
+`/health` and streamed answers go on, but every other request that needs a check waits for it. The
+slots limit how many bodies are read at the same time and how long a request waits for one; the
+number of waiting requests is not limited. The slots do not make detection parallel. The connect
+timeout to the upstream is 10 s and starts after detection.
+
+The answers in between are slower, because the thread and the event loop share one interpreter and
+a single pattern search over a long text cannot be interrupted. One run each on the development
+machine, with one synthetic text per request:
+
+| Request being checked | Check | Longest `/health` | Longest `/health` with a stream | Longest gap in that stream |
+|---|---|---|---|---|
+| 800 KB | 8 s | 0.12 s | 5.2 s | 0.9 s |
+| 4 MB | 38 s | 0.6 s | 35 s | 3.2 s |
+
+Before 0.2.4 `/health` and the stream stood still for the whole check. The stream in the table sent
+50 pieces per second. Every restored piece writes a line to the core audit log, and during a check
+each of these writes waits for the worker several times; `/health` waits behind them. So a health
+check with a short timeout can still fail while a large request is checked and an answer streams.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.
@@ -1551,14 +1565,14 @@ Supporting properties:
   or CR file.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
-- **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
-  a large request is checked, every other request and `/health` wait. 1 MiB of prose took between
-  about 8 s and 29 s in our measurements (29 s with 0.2.0 and a cold vault), so a body near the
-  32 MiB limit holds other sessions for minutes. The [availability limits](#availability-limits)
+- **Large requests hold up other requests.** Detection runs in one worker thread, one request at a
+  time. While a large request is checked, every other request that needs a check waits. `/health` and
+  streamed answers go on, with pauses that grow with the size of a single text. 1 MiB of prose took
+  between about 8 s and 29 s in our measurements (29 s with 0.2.0 and a cold vault), so a body near
+  the 32 MiB limit holds other requests for minutes. The [availability limits](#availability-limits)
   bound the body size and the admitted requests, but pseudonymization has no time budget; the rescan
   stops after 10 s with 503. The default rules run in linear time. A pattern you change in your YAML
-  uses the plain regex scan and has no such guarantee. Moving detection off the event loop is
-  [planned](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md).
+  uses the plain regex scan and has no such guarantee.
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.

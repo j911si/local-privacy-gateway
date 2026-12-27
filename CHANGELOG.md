@@ -4,6 +4,16 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased (0.2.4)
+
+### Changed
+- The proxy checks requests in one worker thread instead of on its event loop. While a large request
+  is checked, `/health` and streamed answers of other conversations go on. Still only one request is
+  checked at a time, and the others wait for it. See the availability limits in the README for
+  measurements and the remaining pauses.
+- An answer is restored from the mappings the session had when its request was sent.
+- On shutdown the proxy closes its vault.
+
 ## Unreleased (0.2.3)
 
 ### Fixed

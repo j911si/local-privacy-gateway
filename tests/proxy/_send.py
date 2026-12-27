@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -43,6 +44,11 @@ def entries(audit_dir: Path) -> list[dict]:
         for path in sorted(audit_dir.glob("audit-*.jsonl"))
         for line in path.read_text(encoding="utf-8").splitlines()
     ]
+
+
+async def settled(app: Any) -> None:
+    """Wait for the cleanup an answered request leaves to the worker thread."""
+    await asyncio.get_running_loop().run_in_executor(app.state.worker, lambda: None)
 
 
 async def send(

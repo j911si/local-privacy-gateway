@@ -12,9 +12,12 @@ import secrets
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
+from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote
 
 import httpx
@@ -69,6 +72,7 @@ UUID_RE = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 RESPONSE_DROP_HEADERS = {"content-length", "content-encoding", "transfer-encoding", "connection"}
 UPSTREAM_TIMEOUT = httpx.Timeout(600.0, connect=10.0)
 SESSION_CACHE_SIZE = 64
+STOP_WAIT_S = 10.0
 DEBUG_FILE_MODE = 0o600
 DEBUG_FILE_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0)
 LOGGED_SEGMENTS = 2
@@ -112,6 +116,8 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
     sessions: OrderedDict[str, Any] = OrderedDict()
     slots = asyncio.Semaphore(settings.max_concurrent)
+    # The only thread that touches gateway sessions, `sessions` and the vault.
+    worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pgw-worker")
     _refuse_locations(settings, gateway)
     trail = RequestAuditLog(audit_dir_for(settings))
     refusals = RefusalThrottle()
@@ -125,23 +131,82 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
 
     async def proxy(request: Request) -> Response:
         return await _dispatch(
-            request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals
+            request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals,
+            worker,
         )
+
+    @asynccontextmanager
+    async def lifespan(app: Starlette) -> AsyncIterator[None]:
+        yield
+        await _stop_worker(worker, gateway)
 
     app = Starlette(
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/{path:path}", proxy, methods=PROXY_METHODS),
-        ]
+        ],
+        lifespan=lifespan,
     )
     app.state.settings = settings
     app.state.gateway = gateway
     app.state.client = upstream
     app.state.sessions = sessions
+    app.state.worker = worker
     app.state.trail = trail
     app.state.refusals = refusals
     _redact_access_log()
     return app
+
+
+async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args: Any) -> Any:
+    """Run `job` in the worker thread; a cancelled caller still waits until the job has ended.
+
+    So whatever the caller frees afterwards, its slot or its session, is no longer in use.
+    """
+    submitted = worker.submit(job, *args)
+    future = asyncio.wrap_future(submitted)
+    cancelled: asyncio.CancelledError | None = None
+    while not future.done():
+        try:
+            await asyncio.wait([future])
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+            submitted.cancel()  # only a job that has not started
+    if cancelled is None:
+        return future.result()
+    if not future.cancelled():
+        future.exception()  # else asyncio logs its text, which may quote content
+    raise cancelled
+
+
+def _release_later(worker: ThreadPoolExecutor, release: Callable[[], None]) -> None:
+    """End a request session after its answer, without waiting for the worker."""
+
+    def job() -> None:
+        try:
+            release()
+        except Exception as exc:  # noqa: BLE001 - logged by type only
+            _warn_cleanup(exc)
+
+    try:
+        worker.submit(job)
+    except RuntimeError as exc:  # the worker has already stopped
+        _warn_cleanup(exc)
+
+
+def _warn_cleanup(exc: Exception) -> None:
+    logging.getLogger("privacy_gateway_proxy").warning("cleanup failed: %s", type(exc).__name__)
+
+
+async def _stop_worker(worker: ThreadPoolExecutor, gateway: Any) -> None:
+    """Finish the queued jobs, close the vault in the thread that opened it, end the thread."""
+    try:
+        closing = asyncio.wrap_future(worker.submit(gateway.close))
+        await asyncio.wait_for(closing, STOP_WAIT_S)
+    except Exception as exc:  # noqa: BLE001 - logged by type only
+        _warn_cleanup(exc)
+    finally:
+        worker.shutdown(wait=False)
 
 
 class RefusalThrottle:
@@ -227,6 +292,7 @@ async def _dispatch(
     tool_trail: RequestAuditLog,
     slots: asyncio.Semaphore,
     refusals: RefusalThrottle,
+    worker: ThreadPoolExecutor,
 ) -> Response:
     """Auth, size limit and admission; the request holds a slot until its upstream call starts."""
     logged = _normal_path(request) or "-"
@@ -274,7 +340,8 @@ async def _dispatch(
         if raw is None:
             return _too_large(gateway, request, settings, trail, logged)
         return await _admitted(
-            request, raw, settings, gateway, client, sessions, trail, tool_trail, release_slot
+            request, raw, settings, gateway, client, sessions, trail, tool_trail, release_slot,
+            worker,
         )
     finally:
         release_slot()
@@ -313,6 +380,7 @@ async def _admitted(
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
     release_slot: Callable[[], None],
+    worker: ThreadPoolExecutor,
 ) -> Response:
     path = _normal_path(request)
     if path is None:
@@ -321,7 +389,9 @@ async def _admitted(
         )
     if not _query_allowed(request.url.query):
         return _malformed(gateway, settings, trail, path, "query string is not allowed")
-    in_query = _query_findings(request, gateway, sessions, settings)
+    in_query = request.url.query and await _in_worker(
+        worker, _query_findings, request, gateway, sessions, settings
+    )
     if in_query:
         return _malformed(
             gateway, settings, trail, path, f"query string contains sensitive data ({in_query})"
@@ -330,18 +400,14 @@ async def _admitted(
         key = session_key_for(request.headers, None, settings)
         if key is not None and not is_valid_key(key):
             return _session_refused(gateway, settings, trail, short_path(path))
-        blocked = _path_findings(request, gateway, sessions, key)
+        blocked, header_hits = await _in_worker(
+            worker, _passthrough_findings, request, gateway, sessions, key, settings
+        )
         if blocked:
             return _malformed(
                 gateway, settings, trail, short_path(path),
                 f"request path contains sensitive data ({blocked})",
             )
-        headers = _request_headers(request.headers, None, settings)
-        session, release = _request_session(gateway, sessions, key)
-        try:
-            header_hits = _header_hits(headers, session, settings)
-        finally:
-            release()
         if header_hits:
             return _headers_blocked(gateway, settings, trail, short_path(path), header_hits)
     if request.method in CONTENT_METHODS:
@@ -360,7 +426,8 @@ async def _admitted(
             if problem is not None:
                 return _malformed(gateway, settings, trail, path, problem)
             return await _transformed(
-                request, body, settings, gateway, client, sessions, trail, tool_trail, release_slot
+                request, body, settings, gateway, client, sessions, trail, tool_trail,
+                release_slot, worker,
             )
         if path not in settings.passthrough_paths:
             return _rejected(
@@ -373,6 +440,25 @@ async def _admitted(
         )
     release_slot()
     return await _passthrough(request, raw, settings, client)
+
+
+def _passthrough_findings(
+    request: Request,
+    gateway: Any,
+    sessions: OrderedDict[str, Any],
+    key: str | None,
+    settings: ProxySettings,
+) -> tuple[str, list[audit_trail.Hit]]:
+    """What blocks a request that is not transformed: classes in its path, hits in its headers."""
+    blocked = _path_findings(request, gateway, sessions, key)
+    if blocked:
+        return blocked, []
+    headers = _request_headers(request.headers, None, settings)
+    session, release = _request_session(gateway, sessions, key)
+    try:
+        return "", _header_hits(headers, session, settings)
+    finally:
+        release()
 
 
 def _path_findings(
@@ -462,42 +548,73 @@ async def _transformed(
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
     release_slot: Callable[[], None],
+    worker: ThreadPoolExecutor,
 ) -> Response:
-    started = time.perf_counter()
     path = request.url.path
     key = session_key_for(request.headers, body, settings)
     if key is not None and not is_valid_key(key):
         return _session_refused(gateway, settings, trail, path)
-    session, release = _request_session(gateway, sessions, key)
     label = key if key is not None else f"request-{secrets.token_hex(8)}"
+    release = _keep
+
+    def check() -> Response | _Checked:
+        nonlocal release
+        session, release = _request_session(gateway, sessions, key)
+        result = _check(request, body, settings, gateway, session, label, trail)
+        if isinstance(result, Response):
+            release()
+        return result
+
+    try:
+        checked = await _in_worker(worker, check)
+        if isinstance(checked, Response):
+            return checked
+    except BaseException:
+        await _in_worker(worker, release)
+        raise
+
+    def end_session() -> None:
+        _release_later(worker, release)
+
     try:
         response = await _forward(
-            request, body, settings, gateway, client, session, label, trail, tool_trail,
-            started, release, release_slot,
+            request, checked, settings, gateway, client, tool_trail, end_session, release_slot
         )
     except BaseException:
-        release()
+        end_session()
         raise
     if not isinstance(response, StreamingResponse):
-        release()
+        end_session()
     return response
 
 
-async def _forward(
+class _Checked(NamedTuple):
+    """A request the worker cleared for the upstream, and all that its answer needs."""
+
+    key: str
+    payload: bytes
+    headers: dict[str, str]
+    session: Any  # a snapshot: the live session may hold unconfirmed tokens of a later request
+    fields: int
+    streaming: bool
+    started: float
+    record: Callable[..., str]
+
+
+def _check(
     request: Request,
     body: dict,
     settings: ProxySettings,
     gateway: Any,
-    client: httpx.AsyncClient,
     session: Any,
     key: str,
     trail: RequestAuditLog,
-    tool_trail: RequestAuditLog,
-    started: float,
-    release: Callable[[], None],
-    release_slot: Callable[[], None],
-) -> Response:
-    """Pseudonymize, rescan, forward and restore one request; `release` ends a stream."""
+) -> Response | _Checked:
+    """Pseudonymize and rescan one request in the worker, as one job.
+
+    Split in two, another request of the same session could teach it a value in between.
+    """
+    started = time.perf_counter()
     path = request.url.path
     streaming = body.get("stream") is True
     include_system = settings.transform_system
@@ -554,6 +671,27 @@ async def _forward(
         return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
 
     _debug_dump(settings, key, new_body)
+    snapshot = getattr(session, "snapshot", None)
+    return _Checked(
+        key, payload, forwarded, snapshot() if snapshot is not None else session, fields,
+        streaming, started, partial(record, **outcome),
+    )
+
+
+async def _forward(
+    request: Request,
+    checked: _Checked,
+    settings: ProxySettings,
+    gateway: Any,
+    client: httpx.AsyncClient,
+    tool_trail: RequestAuditLog,
+    end_session: Callable[[], None],
+    release_slot: Callable[[], None],
+) -> Response:
+    """Send a checked request and restore its answer; `end_session` ends a stream."""
+    path = request.url.path
+    key, payload, forwarded, session, fields, streaming, started, record = checked
+    include_system = settings.transform_system
     try:
         upstream_request = client.build_request(
             "POST",
@@ -562,14 +700,14 @@ async def _forward(
             headers=forwarded,
         )
     except UnicodeEncodeError:
-        record("error", "ok", **outcome)
+        record("error", "ok")
         return _unencodable_header()
     release_slot()
     if await _client_gone(request):
         _audit(
             gateway, key, path, fields, session, "rejected", streaming, started, include_system
         )
-        record("error", "ok", **outcome)
+        record("error", "ok")
         _warn_refused(CLIENT_CLOSED, path)
         return _error("privacy_gateway_disconnected", "client closed the connection", CLIENT_CLOSED)
     try:
@@ -579,11 +717,11 @@ async def _forward(
             gateway, key, path, fields, session, "upstream_error", streaming, started,
             include_system,
         )
-        record("error", "ok", **outcome)
+        record("error", "ok")
         return _upstream_error(exc)
 
     _audit(gateway, key, path, fields, session, "ok", streaming, started, include_system)
-    request_id = record("ok", "ok", upstream_status=response.status_code, **outcome)
+    request_id = record("ok", "ok", upstream_status=response.status_code)
     headers = _response_headers(response.headers)
     if response.status_code >= 400:
         try:
@@ -613,7 +751,7 @@ async def _forward(
         try:
             audit_tools()
         finally:
-            release()
+            end_session()
 
     if streaming:
         restorer = _stream_restorer_factory(lenient.restore_text, guard)

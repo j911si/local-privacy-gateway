@@ -3,15 +3,19 @@ from __future__ import annotations
 import gc
 import inspect
 import os
+import threading
 from collections.abc import Iterator
 from functools import cache
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from isolation_guard import Guard, GuardPlugin, protected_roots, real_homes
 
+from privacy_gateway import Gateway
 from privacy_gateway.config import Config, load_config
+from privacy_gateway_proxy import server
 
 pytest_plugins = ("pytester",)
 
@@ -81,6 +85,38 @@ def _audit_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     for name, value in _private_paths(tmp_path).items():
         monkeypatch.setenv(name, value)
     return directory
+
+
+@pytest.fixture(autouse=True)
+def _stop_proxy_workers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stop a proxy app when its gateway closes or gets a new app; ASGITransport never does.
+
+    Like the shutdown of the service this closes the vault in the worker thread that opened it.
+    """
+    running: list[tuple[Any, Any]] = []
+    create, close = server.create_app, Gateway.close
+
+    def stop(gateway: Any) -> None:
+        for item in [item for item in running if item[0] is gateway]:
+            running.remove(item)
+            if gateway._vault is not None:
+                item[1].submit(close, gateway).result(30)
+            item[1].shutdown()
+
+    def create_app(settings: Any, gateway: Any, client: Any = None) -> Any:
+        if isinstance(gateway, Gateway):
+            stop(gateway)
+        app = create(settings, gateway, client)
+        running.append((gateway, app.state.worker))
+        return app
+
+    def close_gateway(self: Gateway) -> None:
+        if not threading.current_thread().name.startswith("pgw-worker"):
+            stop(self)
+        close(self)
+
+    monkeypatch.setattr(server, "create_app", create_app)
+    monkeypatch.setattr(Gateway, "close", close_gateway)
 
 
 def _private_paths(tmp_path: Path) -> dict[str, str]:

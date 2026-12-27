@@ -336,15 +336,11 @@ class GatewaySession:
 
     def restore(self, text: str, mode: str | None = None) -> RestoreResult:
         """Map tokens back to the values recorded for this session."""
-        resolved = mode if mode is not None else self._gateway.config.restore.mode
-        result = restore_text(text, self._entries, resolved)
-        self._gateway.audit.restore(
-            self._gateway._audit_id(self.session_id),
-            result.restored_count,
-            len(result.unknown_tokens),
-            resolved,
-        )
-        return result
+        return self.snapshot().restore(text, mode)
+
+    def snapshot(self) -> SessionSnapshot:
+        """The mappings of this moment, usable from another thread while the session goes on."""
+        return SessionSnapshot(self._gateway, self.session_id, self.entries())
 
     def restore_text(self, text: str) -> str:
         """Restored text only."""
@@ -619,6 +615,31 @@ class GatewaySession:
     def _known_changed(self) -> None:
         self._generation += 1
         self._results.clear()
+
+
+class SessionSnapshot:
+    """A fixed copy of a session's mappings; restoring reads neither the session nor the vault."""
+
+    def __init__(
+        self, gateway: Gateway, session_id: str, entries: Mapping[str, VaultEntry]
+    ) -> None:
+        self._audit = gateway.audit
+        self._audit_id = gateway._audit_id(session_id)
+        self._mode = gateway.config.restore.mode
+        self._entries = entries
+
+    def entries(self) -> Mapping[str, VaultEntry]:
+        """Every token mapping the session knew."""
+        return self._entries
+
+    def restore(self, text: str, mode: str | None = None) -> RestoreResult:
+        """Map tokens back to the values of this snapshot."""
+        resolved = mode if mode is not None else self._mode
+        result = restore_text(text, self._entries, resolved)
+        self._audit.restore(
+            self._audit_id, result.restored_count, len(result.unknown_tokens), resolved
+        )
+        return result
 
 
 def _with_glued_short(

@@ -767,8 +767,8 @@ async def test_a_sensitive_path_hit_does_not_teach_the_session(
 
     await proxy.call("GET", f"/v1/files/{SECRET_MAIL}")
 
-    session = gateway.session("default")
-    assert dict(session.entries()) == {}
+    with Gateway(gateway.config) as reader:  # the proxy's connection belongs to its worker
+        assert dict(reader.session("default").entries()) == {}
 
 
 @pytest.mark.asyncio

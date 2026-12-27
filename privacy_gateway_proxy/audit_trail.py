@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import re
 import secrets
+import threading
 import time
 import uuid
 from collections import Counter, OrderedDict
@@ -57,6 +58,7 @@ UNCHECKED_BLOCKING_CLASSES = frozenset(
 
 
 _audit_ids: OrderedDict[str, str] = OrderedDict()
+_audit_ids_lock = threading.Lock()  # the event loop and the worker both write entries
 
 
 def audit_id(session_key: str) -> str:
@@ -65,11 +67,12 @@ def audit_id(session_key: str) -> str:
     It is drawn by `secrets` and never derived from the key, which restores a session
     through the proxy and so must not reach any log. A restart or an evicted key gets a new id.
     """
-    value = _audit_ids.pop(session_key, None) or secrets.token_hex(AUDIT_ID_BYTES)
-    _audit_ids[session_key] = value
-    while len(_audit_ids) > AUDIT_ID_CACHE_SIZE:
-        _audit_ids.popitem(last=False)
-    return value
+    with _audit_ids_lock:
+        value = _audit_ids.pop(session_key, None) or secrets.token_hex(AUDIT_ID_BYTES)
+        _audit_ids[session_key] = value
+        while len(_audit_ids) > AUDIT_ID_CACHE_SIZE:
+            _audit_ids.popitem(last=False)
+        return value
 
 
 @dataclass(frozen=True)

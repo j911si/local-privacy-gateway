@@ -20,7 +20,7 @@ from privacy_gateway.vault import Vault
 from privacy_gateway_proxy import server
 from privacy_gateway_proxy.settings import ProxySettings
 
-from ._send import IBAN, MAIL, UPSTREAM
+from ._send import IBAN, MAIL, UPSTREAM, settled
 
 WAIT_S = 10
 HOLD = "haltepunkt"
@@ -408,3 +408,54 @@ async def test_every_vault_access_of_the_proxy_is_in_one_worker_thread(
     assert {"__init__", "create_session", "get_or_create_session", "store", "purge"} <= set(threads)
     assert len(used) == 1
     assert threading.get_ident() not in used
+
+
+@pytest.mark.asyncio
+async def test_the_shutdown_finishes_the_cleanup_and_ends_the_worker(
+    gateway: Gateway, tmp_path: Path
+) -> None:
+    app = _app(gateway, Upstream(), tmp_path)
+    async with app.router.lifespan_context(app):
+        call = await Call(app, _body(f"Konto {IBAN}", stream=True)).done()
+
+    assert call.status == 200
+    assert stored_sessions(gateway) == 0
+    assert gateway._vault is None  # closed in the thread that opened it
+    with pytest.raises(RuntimeError):
+        app.state.worker.submit(print)
+
+
+@pytest.mark.asyncio
+async def test_a_running_check_does_not_hold_the_shutdown(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold, seen: list[str]
+) -> None:
+    monkeypatch.setattr(server, "STOP_WAIT_S", 0.05)
+    app = _app(gateway, Upstream(), tmp_path)
+    async with app.router.lifespan_context(app):
+        call = Call(app, _body(f"{HOLD} {MAIL}"), KEY_A)
+        await hold.reached()
+    still_checking = not call.task.done()
+    hold.gate.set()
+    await call.done()
+    gateway._vault = None  # its thread has ended, so the fixture cannot close it
+
+    assert hold.opened is True
+    assert still_checking
+
+
+@pytest.mark.asyncio
+async def test_a_failed_cleanup_is_logged_by_type_only(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def broken(self: Vault, session_id: str) -> None:
+        raise ValueError(f"synthetic {MAIL}")
+
+    monkeypatch.setattr(Vault, "purge", broken)
+    app = _app(gateway, Upstream(), tmp_path)
+    call = await Call(app, _body(f"Konto {IBAN}", stream=True)).done()
+    await settled(app)
+
+    assert call.status == 200
+    assert "cleanup failed: ValueError" in caplog.text
+    assert "synthetic" not in caplog.text and MAIL not in caplog.text

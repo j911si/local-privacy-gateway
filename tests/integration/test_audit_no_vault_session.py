@@ -86,7 +86,8 @@ async def test_no_audit_file_carries_the_vault_session_id(
     assert keyed.returncode == 0, keyed.stderr
 
     state = tmp_path / "state"
-    response = await _proxy_round(gateway, state / "audit", tmp_path / "dumps")
+    with Gateway(gateway.config) as served:  # its vault connection belongs to the proxy's worker
+        response = await _proxy_round(served, state / "audit", tmp_path / "dumps")
     assert response.status_code == 200
 
     session_ids = {single.session_id, session.session_id, session_file.read_text()}

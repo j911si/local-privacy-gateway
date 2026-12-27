@@ -15,7 +15,8 @@ from privacy_gateway import Gateway
 from privacy_gateway_proxy import server
 from privacy_gateway_proxy.settings import ProxySettings
 
-from ._send import IBAN, UPSTREAM
+from ._send import IBAN, UPSTREAM, settled
+from .test_worker import stored_sessions
 
 TOKEN_RE = re.compile(r"<IBAN_\d{3}>")
 CC_A = f"user_{'0' * 64}_account__session_0b1c2d3e-5f6a-4b7c-8d9e-0a1b2c3d4e5f"
@@ -103,6 +104,7 @@ async def _run(
             responses.append(
                 await proxy.post("/v1/messages", content=json.dumps(body), headers=headers or {})
             )
+    await settled(app)
     return responses
 
 
@@ -132,31 +134,31 @@ async def test_clients_without_a_session_key_are_isolated(
 async def test_a_request_session_restores_its_own_answer_and_is_purged(
     gateway: Gateway, tmp_path: Path, stream: bool
 ) -> None:
-    before = len(gateway.vault.list_sessions())
+    before = stored_sessions(gateway)
 
     (response,) = await _run(gateway, tmp_path, [_body(f"Meine IBAN ist {IBAN}", stream=stream)])
 
     assert response.status_code == 200
     assert IBAN in response.text
-    assert len(gateway.vault.list_sessions()) == before
+    assert stored_sessions(gateway) == before
 
 
 @pytest.mark.asyncio
 async def test_a_blocked_request_session_is_purged(gateway: Gateway, tmp_path: Path) -> None:
-    before = len(gateway.vault.list_sessions())
+    before = stored_sessions(gateway)
     body = {**_body(f"Meine IBAN ist {IBAN}"), "x_extra": {"note": f"IBAN {IBAN}"}}
 
     (response,) = await _run(gateway, tmp_path, [body])
 
     assert response.status_code == 422
-    assert len(gateway.vault.list_sessions()) == before
+    assert stored_sessions(gateway) == before
 
 
 @pytest.mark.asyncio
 async def test_a_get_without_a_session_key_leaves_no_session(
     gateway: Gateway, tmp_path: Path
 ) -> None:
-    before = len(gateway.vault.list_sessions())
+    before = stored_sessions(gateway)
     settings = ProxySettings(upstream_base_url=UPSTREAM, audit_dir=tmp_path / "audit")
     client = httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(200)))
     app = server.create_app(settings, gateway, client=client)
@@ -164,9 +166,10 @@ async def test_a_get_without_a_session_key_leaves_no_session(
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8787"
     ) as proxy:
         response = await proxy.get("/v1/models")
+    await settled(app)
 
     assert response.status_code == 200
-    assert len(gateway.vault.list_sessions()) == before
+    assert stored_sessions(gateway) == before
 
 
 @pytest.mark.asyncio

@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -23,6 +24,7 @@ class AuditLog:
 
     def __init__(self, path: Path | None) -> None:
         self._path = Path(path) if path is not None else None
+        self._lock = threading.Lock()  # the proxy writes from its event loop and its worker
 
     def pseudonymize(
         self,
@@ -108,7 +110,7 @@ class AuditLog:
         descriptor = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
             os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+        with self._lock, os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             refuse_if_open(descriptor, self._path)
             handle.write(json.dumps(record, ensure_ascii=False) + "\n")
 
@@ -127,9 +129,14 @@ class RequestAuditLog:
         self._clock = clock if clock is not None else (lambda: datetime.now(UTC))
         self._rotated_on: date | None = None
         self._prefix = prefix
+        self._lock = threading.Lock()
 
     def write(self, event: str, fields: dict[str, object]) -> Path:
         """Append one entry to today's file, rotating old files once per day and process."""
+        with self._lock:
+            return self._append(event, fields)
+
+    def _append(self, event: str, fields: dict[str, object]) -> Path:
         now = self._clock().astimezone(UTC)
         refuse_remote_location(self.directory)
         self.directory.mkdir(parents=True, exist_ok=True)
