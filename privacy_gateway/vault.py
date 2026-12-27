@@ -420,11 +420,15 @@ class Vault:
             (session_id,),
         ).fetchall()
         for token, data_class, nonce, ciphertext, attributes_json in mappings:
+            try:
+                attributes = json.loads(attributes_json)
+            except (TypeError, ValueError):
+                raise VaultError("stored attributes are damaged") from None
             entries[token] = VaultEntry(
                 value=self._decrypt(nonce, ciphertext, f"{session_id}|{token}"),
                 data_class=data_class,
                 surface_forms=forms.get(token, []),
-                attributes=json.loads(attributes_json),
+                attributes=attributes,
             )
         return entries
 
@@ -548,6 +552,6 @@ class Vault:
     def _decrypt(self, nonce: bytes, ciphertext: bytes, aad: str) -> str:
         try:
             plaintext = self._aesgcm.decrypt(nonce, ciphertext, aad.encode("utf-8"))
-        except InvalidTag as exc:
+            return plaintext.decode("utf-8")
+        except (InvalidTag, TypeError, ValueError) as exc:
             raise VaultError("decryption failed") from exc
-        return plaintext.decode("utf-8")

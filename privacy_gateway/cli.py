@@ -25,15 +25,25 @@ RESTORE_MODES = ("strict", "lenient")
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 
-def _read_input(source: str) -> tuple[str, list[str]]:
-    """Return the text with LF line endings, which the rules expect, and its original endings."""
+def _read_input(source: str) -> tuple[str, list[str], os.stat_result | None]:
+    """Return the text with LF line endings, which the rules expect, its endings and its file."""
     if source == "-":
         sys.stdin.reconfigure(encoding="utf-8", newline="")  # Windows pipes default to cp1252
-        raw = sys.stdin.read()
+        raw, origin = sys.stdin.read(), _stdin_file()
     else:
         with open(source, encoding="utf-8", newline="") as handle:
-            raw = handle.read()
-    return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw)
+            raw, origin = handle.read(), os.fstat(handle.fileno())
+    return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw), origin
+
+
+def _stdin_file() -> os.stat_result | None:
+    """The file behind `< file`; None for a pipe or a terminal."""
+    try:
+        descriptor = sys.stdin.fileno()
+    except (OSError, ValueError):  # replaced by an object without a descriptor
+        return None
+    found = os.fstat(descriptor)
+    return found if stat.S_ISREG(found.st_mode) else None
 
 
 def _stat(path: str | Path) -> os.stat_result | None:
@@ -43,52 +53,49 @@ def _stat(path: str | Path) -> os.stat_result | None:
         return None
 
 
-def _input_stat(source: str) -> os.stat_result | None:
-    """The input file, also behind `< file`; None for a pipe or a terminal."""
-    if source != "-":
-        return _stat(source)
-    try:
-        found = os.fstat(sys.stdin.fileno())
-    except (OSError, ValueError):  # closed, or replaced by an object without a descriptor
-        return None
-    return found if stat.S_ISREG(found.st_mode) else None
-
-
 def _refuse_overwriting(args: argparse.Namespace) -> None:
-    """Raise when an output names the input file or the other output, through links too."""
+    """Raise early when an output already is the input or the other output, through links too.
+
+    `_write_private` checks the opened file again, because a path can change until then.
+    """
     out, session_file = getattr(args, "out", None), getattr(args, "session_file", None)
     if out is None and session_file is None:
         return
-    source = _input_stat(args.file)
-    for option, target in (("--out", out), ("--session-file", session_file)):
-        existing = None if target is None else _stat(target)
+    source = _stdin_file() if args.file == "-" else _stat(args.file)
+    first, second = (None if path is None else _stat(path) for path in (out, session_file))
+    for option, existing in (("--out", first), ("--session-file", second)):
         if source is not None and existing is not None and os.path.samestat(source, existing):
             raise PrivacyGatewayError(f"{option} is the input file, choose another file")
     if out is None or session_file is None:
         return
-    first, second = _stat(out), _stat(session_file)
     if first is not None and second is not None:
         same = os.path.samestat(first, second)
-    else:  # new names that differ only in case are one file on macOS and Windows
-        same = first is second and (
-            os.path.realpath(out).casefold() == os.path.realpath(session_file).casefold()
-        )
+    else:
+        same = os.path.realpath(out) == os.path.realpath(session_file)
     if same:
         raise PrivacyGatewayError("--session-file is the --out file, choose another file")
 
 
-def _write_private(target: Path, text: str) -> None:
-    # Windows truncates only after the check, so a refused target keeps its content
-    truncate = 0 if os.name == "nt" else os.O_TRUNC
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT | truncate, 0o600)
+def _write_private(
+    target: Path, text: str, *protected: os.stat_result | None, option: str = "--out"
+) -> os.stat_result:
+    """Write `target` unless it is one of the `protected` files; return the file written."""
+    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600)
     with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+        # truncated only after the checks, so a refused target keeps its content
         refuse_if_open(descriptor, target)
-        if os.name == "nt":
+        opened = os.fstat(descriptor)
+        if any(other is not None and os.path.samestat(opened, other) for other in protected):
+            raise PrivacyGatewayError(f"{option} is the input or the other output, choose another file")
+        if stat.S_ISREG(opened.st_mode):
             handle.truncate()
         handle.write(text)
+    return opened
 
 
-def _write_output(target: Path | None, text: str, endings: list[str]) -> None:
+def _write_output(
+    target: Path | None, text: str, endings: list[str], source: os.stat_result | None
+) -> os.stat_result | None:
     if len(LINE_ENDING.findall(text)) == len(endings):  # none was inside a value, so they pair up
         original = iter(endings)
         text = LINE_ENDING.sub(lambda _: next(original), text)
@@ -100,8 +107,8 @@ def _write_output(target: Path | None, text: str, endings: list[str]) -> None:
     if target is None:
         sys.stdout.reconfigure(encoding="utf-8", newline="")
         sys.stdout.write(text)
-        return
-    _write_private(target, text)
+        return None
+    return _write_private(target, text, source)
 
 
 def _write_report(report_format: str | None, report: SummaryReport) -> None:
@@ -123,7 +130,7 @@ def _write_report(report_format: str | None, report: SummaryReport) -> None:
 
 
 def _pseudonymize(args: argparse.Namespace) -> int:
-    text, endings = _read_input(args.file)
+    text, endings, source = _read_input(args.file)
     with Gateway(args.config) as gateway:
         try:
             if args.session_key is None:
@@ -140,29 +147,31 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL_CLOSED
-        _write_output(args.out, output, endings)
+        written = _write_output(args.out, output, endings, source)
         if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
             print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
         print(f"session: {session_id}", file=sys.stderr)
         if args.session_file is not None:
-            _write_private(args.session_file, session_id)
+            _write_private(
+                args.session_file, session_id, source, written, option="--session-file"
+            )
         if report is not None:
             _write_report(args.report, report)
     return EXIT_OK
 
 
 def _restore(args: argparse.Namespace) -> int:
-    text, endings = _read_input(args.file)
+    text, endings, source = _read_input(args.file)
     with Gateway(args.config) as gateway:
         result = gateway.restore(text, args.session, args.mode)
-    _write_output(args.out, result.text, endings)
+    _write_output(args.out, result.text, endings, source)
     if result.unknown_tokens:
         print(f"unknown tokens: {', '.join(result.unknown_tokens)}", file=sys.stderr)
     return EXIT_OK
 
 
 def _validate(args: argparse.Namespace) -> int:
-    text, _ = _read_input(args.file)
+    text, _, _ = _read_input(args.file)
     with Gateway(args.config) as gateway:
         counts = gateway.scan(text).counts_by_class()
     if not counts:
@@ -257,7 +266,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:
-        print(f"error: the vault cannot be read or written: {exc}", file=sys.stderr)
+        # the message can quote a stored value
+        print(f"error: the vault cannot be read or written: {type(exc).__name__}", file=sys.stderr)
         return EXIT_ERROR
 
 
