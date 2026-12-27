@@ -112,6 +112,7 @@ def _stop_proxy_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     def create_app(settings: Any, gateway: Any, client: Any = None) -> Any:
         if isinstance(gateway, Gateway):
             stop(gateway)
+        gateway._served = False
         app = create(settings, gateway, client)
         running.append((gateway, app.state.worker))
         return app

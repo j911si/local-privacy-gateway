@@ -19,9 +19,10 @@ from privacy_gateway import api as core
 from privacy_gateway.model import ConfigError, Leak, LeakageError, VaultError
 from privacy_gateway.vault import Vault
 from privacy_gateway_proxy import server
+from privacy_gateway_proxy.server import create_app as real_create_app
 from privacy_gateway_proxy.settings import ProxySettings
 
-from ._send import IBAN, MAIL, UPSTREAM
+from ._send import IBAN, MAIL, UPSTREAM, entries
 
 WAIT_S = 10
 HOLD = "haltepunkt"
@@ -480,11 +481,11 @@ async def test_nothing_is_checked_or_reopened_once_the_shutdown_has_begun(
     assert stored_sessions(gateway) == 0
 
 
-@pytest.mark.asyncio
-async def test_a_failed_close_after_the_shutdown_is_not_logged_with_its_text(
+def test_a_failed_close_after_the_shutdown_is_not_logged_with_its_text(
     gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
+    """Closes the event loop at once, as the end of the process does."""
     monkeypatch.setattr(server, "STOP_WAIT_S", 0.05)
 
     def broken() -> None:
@@ -493,16 +494,20 @@ async def test_a_failed_close_after_the_shutdown_is_not_logged_with_its_text(
 
     app = _app(gateway, Upstream(), tmp_path)
     monkeypatch.setattr(gateway, "close", broken)
-    async with app.router.lifespan_context(app):
-        pass
-    hold.gate.set()
-    app.state.worker.shutdown()
-    await asyncio.sleep(0.05)
+
+    async def serve() -> None:
+        async with app.router.lifespan_context(app):
+            pass
+        hold.gate.set()
+        app.state.worker.shutdown()
+
+    loop = asyncio.new_event_loop()
+    loop.run_until_complete(serve())
+    loop.close()
     gc.collect()
-    await asyncio.sleep(0)
     monkeypatch.undo()
 
-    assert "vault not closed at shutdown: TimeoutError" in caplog.text
+    assert "vault not closed at shutdown: still checking" in caplog.text
     assert "synthetic" not in caplog.text and MAIL not in caplog.text
 
 
@@ -512,9 +517,14 @@ async def test_a_value_the_body_teaches_is_refused_in_the_query(
     gateway: Gateway, tmp_path: Path, key: str | None
 ) -> None:
     upstream = Upstream()
-    app = _app(gateway, upstream, tmp_path)
+    app = _app(gateway, upstream, tmp_path, debug_dir=tmp_path / "dumps")
     call = await Call(app, _body("Frau Schneider"), key, query="beta=Schneider").done()
 
+    (entry,) = entries(tmp_path / "audit")
+    assert entry["verdict"] == "blocked"
+    assert entry["outgoing"]["rescan"]["status"] == "findings"
+    assert "Schneider" not in json.dumps(entry)
+    assert not list(tmp_path.glob("dumps/*"))
     assert call.status == 400
     assert "Schneider" not in call.text
     assert upstream.sent == []
@@ -653,6 +663,13 @@ def test_a_gateway_with_an_open_vault_is_refused(gateway: Gateway, tmp_path: Pat
     assert gateway.vault.list_sessions() == []
     with pytest.raises(ConfigError, match="vault"):
         _app(gateway, Upstream(), tmp_path)
+
+
+def test_a_gateway_serves_only_one_application(gateway: Gateway, tmp_path: Path) -> None:
+    settings = ProxySettings(upstream_base_url=UPSTREAM, audit_dir=tmp_path / "audit")
+    real_create_app(settings, gateway)
+    with pytest.raises(ConfigError, match="new gateway"):
+        real_create_app(settings, gateway)
 
 
 def test_an_unknown_session_is_not_named_in_the_error(gateway: Gateway) -> None:

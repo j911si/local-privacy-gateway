@@ -114,8 +114,10 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     """Build the proxy application for one gateway and one upstream client."""
     check_bind(settings)
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
-    if getattr(gateway, "_vault", None) is not None:
-        raise ConfigError("the vault of this gateway is already open, pass a new gateway")
+    # one worker thread owns the vault connection of the gateway
+    if getattr(gateway, "_vault", None) is not None or getattr(gateway, "_served", False):
+        raise ConfigError("this gateway has an open vault or serves another app, pass a new gateway")
+    gateway._served = True
     sessions: OrderedDict[str, Any] = OrderedDict()
     slots = asyncio.Semaphore(settings.max_concurrent)
     # The only thread that touches gateway sessions, `sessions` and the vault.
@@ -186,16 +188,22 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
 
 async def _stop_worker(worker: ThreadPoolExecutor, gateway: Any) -> None:
     """Close the vault in the thread that opened it, after the queued jobs, and end the thread."""
-    closing = asyncio.wrap_future(worker.submit(gateway.close))
+
+    def close() -> str | None:
+        try:
+            gateway.close()
+        except Exception as exc:  # noqa: BLE001 - by type only, its text may quote content
+            return type(exc).__name__
+        return None
+
+    closing = asyncio.wrap_future(worker.submit(close))
     worker.shutdown(wait=False)  # queued jobs still run, new ones are refused
-    # fetched even after the timeout, else asyncio logs its text, which may quote content
-    closing.add_done_callback(lambda future: future.exception())
     # not cancelled by the timeout: a check that takes longer is still followed by the close
     done, _ = await asyncio.wait([closing], timeout=STOP_WAIT_S)
-    error = closing.exception() if done else TimeoutError()
+    error = closing.result() if done else "still checking"
     if error is not None:
         logging.getLogger("privacy_gateway_proxy").warning(
-            "vault not closed at shutdown: %s", type(error).__name__
+            "vault not closed at shutdown: %s", error
         )
 
 
@@ -383,7 +391,7 @@ async def _admitted(
         worker, _query_findings, request, gateway, sessions, settings
     )
     if in_query:
-        return _query_refused(gateway, settings, trail, path, in_query)
+        return _malformed(gateway, settings, trail, path, _query_message(in_query))
     if not (request.method == "POST" and path in TRANSFORMED_PATHS):
         key = session_key_for(request.headers, None, settings)
         if key is not None and not is_valid_key(key):
@@ -551,13 +559,7 @@ async def _transformed(
     def check() -> Response | _Checked:
         session, release = _request_session(gateway, sessions, key)
         try:
-            result = _check(request, body, settings, gateway, session, label, trail)
-            if isinstance(result, _Checked):
-                # again with what this body and requests since the first scan taught the session
-                hits = audit_trail.scan(session, _query_leaves(request)) or []
-                if hits:
-                    return _query_refused(gateway, settings, trail, path, _class_names(hits))
-            return result
+            return _check(request, body, settings, gateway, session, label, trail)
         finally:
             release()  # the answer is restored from the snapshot, not from the vault
 
@@ -643,10 +645,15 @@ def _check(
 
     forwarded = _request_headers(request.headers, len(payload), settings)
     header_hits = _header_hits(forwarded, session, settings)
-    if header_hits:
+    # the query again, now with what this body and requests since the first scan taught the session
+    query_hits = audit_trail.scan(session, _query_leaves(request)) or []
+    if header_hits or query_hits:
         _audit(gateway, key, path, fields, session, "failed", streaming, started, include_system)
-        hits = [*rescan.hits, *header_hits]
+        hits = [*rescan.hits, *header_hits, *query_hits]
         record("blocked", "ok", **{**outcome, "rescan": audit_trail.Rescan("findings", hits)})
+        if query_hits:
+            message = _query_message(_class_names(query_hits))
+            return _error("invalid_request_error", message, 400)
         return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
 
     _debug_dump(settings, key, new_body)
@@ -1108,11 +1115,8 @@ def _malformed(
     return _error("invalid_request_error", message, 400)
 
 
-def _query_refused(
-    gateway: Any, settings: ProxySettings, trail: RequestAuditLog, path: str, classes: str
-) -> Response:
-    message = f"query string contains sensitive data ({classes})"
-    return _malformed(gateway, settings, trail, path, message)
+def _query_message(classes: str) -> str:
+    return f"query string contains sensitive data ({classes})"
 
 
 def _session_refused(

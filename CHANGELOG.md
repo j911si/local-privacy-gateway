@@ -15,7 +15,7 @@ All notable changes to this project are documented in this file. The format foll
 - A session without a key is purged from the vault before its request goes upstream. If the purge
   fails, nothing is sent. Before, an aborted stream could leave such a session in the vault.
 - On shutdown the proxy closes its vault after the checks that are still running.
-- `create_app` refuses a gateway whose vault is already open.
+- `create_app` refuses a gateway whose vault is already open or that serves another application.
 - `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through
   another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
   `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
