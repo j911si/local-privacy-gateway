@@ -1,0 +1,125 @@
+"""The release check must refuse packages that differ from the commit."""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+import sys
+import zipfile
+from pathlib import Path
+
+import pytest
+
+ROOT = Path(__file__).resolve().parents[2]
+INFO = "demo_pkg-1.0.dist-info/"
+
+
+def git(folder: Path, *args: str) -> None:
+    who = ["-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.autocrlf=false"]
+    subprocess.run(["git", *who, *args], cwd=folder, check=True, capture_output=True)
+
+
+def verify(folder: Path) -> subprocess.CompletedProcess[str]:
+    script = ROOT / "scripts" / "verify_dist.py"
+    command = [sys.executable, "-I", str(script), "dist"]
+    return subprocess.run(command, cwd=folder, capture_output=True, text=True, check=False)
+
+
+@pytest.fixture
+def project(tmp_path: Path) -> Path:
+    """A tiny project with a hand-made wheel and sdist, so no build backend is needed."""
+    import base64
+    import hashlib
+    import io
+    import tarfile
+
+    files = {
+        "LICENSE": "MIT\n",
+        "README.md": "Demo\n",
+        "privacy_gateway/__init__.py": "x = 1\n",
+        "pyproject.toml": '[project]\nname = "demo-pkg"\nversion = "1.0"\nrequires-python = ">=3.12"\n'
+        'dependencies = ["pyyaml>=6"]\n[project.scripts]\npgw = "privacy_gateway:x"\n',
+    }
+    for name, text in files.items():
+        (tmp_path / name).parent.mkdir(exist_ok=True)
+        (tmp_path / name).write_bytes(text.encode())
+    git(tmp_path, "init", "-q")
+    git(tmp_path, "add", ".")
+    git(tmp_path, "commit", "-q", "-m", "x")
+    metadata = (
+        "Metadata-Version: 2.4\nName: demo-pkg\nVersion: 1.0\nRequires-Python: >=3.12\n"
+        "Requires-Dist: pyyaml>=6\n\nDemo\n"
+    )
+    dist = tmp_path / "dist"
+    dist.mkdir()
+    with tarfile.open(dist / "demo_pkg-1.0.tar.gz", "w:gz") as archive:
+        for name, text in {**files, "PKG-INFO": metadata}.items():
+            entry = tarfile.TarInfo(f"demo_pkg-1.0/{name}")
+            entry.size = len(text.encode())
+            archive.addfile(entry, io.BytesIO(text.encode()))
+    wheel = {
+        "privacy_gateway/__init__.py": files["privacy_gateway/__init__.py"],
+        f"{INFO}METADATA": metadata,
+        f"{INFO}WHEEL": "Wheel-Version: 1.0\n",
+        f"{INFO}entry_points.txt": "[console_scripts]\npgw = privacy_gateway:x\n",
+        f"{INFO}licenses/LICENSE": files["LICENSE"],
+    }
+    rows = []
+    for name, text in wheel.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).decode()
+        rows.append(f"{name},sha256={digest.rstrip('=')},{len(text.encode())}")
+    wheel[f"{INFO}RECORD"] = "\n".join([*rows, f"{INFO}RECORD,,"]) + "\n"
+    with zipfile.ZipFile(dist / "demo_pkg-1.0-py3-none-any.whl", "w") as archive:
+        for name, text in wheel.items():
+            archive.writestr(name, text)
+    return tmp_path
+
+
+def rewrite(project: Path, name: str, old: str, new: str) -> None:
+    path = project / "dist" / "demo_pkg-1.0-py3-none-any.whl"
+    with zipfile.ZipFile(path) as archive:
+        files = {entry: archive.read(entry).decode() for entry in archive.namelist()}
+    assert old in files.setdefault(name, "")
+    files[name] = files[name].replace(old, new) if old else new
+    with zipfile.ZipFile(path, "w") as archive:
+        for entry, text in files.items():
+            archive.writestr(entry, text)
+
+
+def test_matching_packages_pass(project: Path) -> None:
+    done = verify(project)
+    assert done.returncode == 0, done.stderr
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "message"),
+    [
+        ("privacy_gateway/__init__.py", "1", "2", "contents differ"),
+        ("privacy_gateway/extra.py", "", "y = 1", "files differ"),
+        (f"{INFO}entry_points.txt", "pgw", "PGW", "RECORD"),
+        (f"{INFO}RECORD", "", "", "RECORD"),
+        (f"{INFO}WHEEL", "1.0", "1.1", "RECORD"),
+    ],
+)
+def test_a_changed_wheel_is_refused(
+    project: Path, name: str, old: str, new: str, message: str
+) -> None:
+    if name.endswith("RECORD"):
+        with zipfile.ZipFile(next((project / "dist").glob("*.whl"))) as archive:
+            old = archive.read(name).decode()
+        new = old.replace(",6\n", ",7\n", 1)
+        assert new != old
+    rewrite(project, name, old, new)
+    done = verify(project)
+    assert done.returncode != 0
+    assert message in done.stderr
+
+
+def test_other_files_or_names_are_refused(project: Path) -> None:
+    dist = project / "dist"
+    wheel = dist / "demo_pkg-1.0-py3-none-any.whl"
+    shutil.copy(wheel, dist / "second-1.0-py3-none-any.whl")
+    assert "one wheel and one sdist" in verify(project).stderr
+    (dist / "second-1.0-py3-none-any.whl").unlink()
+    wheel.rename(dist / "demo_pkg-1.0-cp312-none-any.whl")
+    assert "does not match pyproject.toml" in verify(project).stderr

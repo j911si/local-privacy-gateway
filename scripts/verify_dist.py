@@ -72,13 +72,16 @@ def main(dist: Path) -> None:
         fail(f"wheel: unexpected metadata files {sorted(extra)}")
     if extra["licenses/LICENSE"] != source["LICENSE"] or extra["METADATA"] != sdist_info:
         fail("license or metadata differ")
-    for name, digest, _ in csv.reader(extra["RECORD"].decode().splitlines()):
-        data = content.get(name, extra.get(name.removeprefix(info)))
-        want = base64.urlsafe_b64encode(hashlib.sha256(data or b"").digest()).decode().rstrip("=")
-        if data is None or (digest != f"sha256={want}" and name != f"{info}RECORD"):
-            fail(f"wheel: RECORD is wrong for {name}")
+    record = [[f"{info}RECORD", "", ""]]
+    for name, data in {**content, **{info + n: d for n, d in extra.items() if n != "RECORD"}}.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).decode().rstrip("=")
+        record.append([name, f"sha256={digest}", str(len(data))])
+    if sorted(csv.reader(extra["RECORD"].decode().splitlines())) != sorted(record):
+        fail("wheel: RECORD does not match the files")
     project = tomllib.loads(source["pyproject.toml"].decode())["project"]
-    scripts = ConfigParser()
+    stem = f"{project['name'].replace('-', '_')}-{project['version']}"
+    scripts = ConfigParser(delimiters="=", interpolation=None)
+    scripts.optionxform = str  # command names are case-sensitive
     scripts.read_string(extra["entry_points.txt"].decode())
     metadata = BytesParser().parsebytes(sdist_info)
     if (
@@ -87,7 +90,7 @@ def main(dist: Path) -> None:
         or (metadata["Name"], metadata["Version"]) != (project["name"], project["version"])
         or sorted(metadata.get_all("Requires-Dist")) != sorted(project["dependencies"])
         or metadata["Requires-Python"] != project["requires-python"]
-        or not wheels[0].name.endswith(f"-{project['version']}-py3-none-any.whl")
+        or files != [f"{stem}-py3-none-any.whl", f"{stem}.tar.gz"]
     ):
         fail("metadata does not match pyproject.toml")
     text = metadata.get_payload(decode=True)
