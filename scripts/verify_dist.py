@@ -51,7 +51,7 @@ def main(dist: Path) -> None:
         fail(f"expected one wheel and one sdist, found {files}")
 
     found = {}
-    with tarfile.open(sdists[0]) as archive:
+    with tarfile.open(sdists[0], "r:gz") as archive:
         members = archive.getmembers()
         unique("sdist", [member.name for member in members])
         root = sdists[0].name.removesuffix(".tar.gz") + "/"
@@ -78,6 +78,11 @@ def main(dist: Path) -> None:
         record.append([name, f"sha256={digest}", str(len(data))])
     if sorted(csv.reader(extra["RECORD"].decode().splitlines())) != sorted(record):
         fail("wheel: RECORD does not match the files")
+    wheel = BytesParser().parsebytes(extra["WHEEL"])
+    if [wheel.get_all(name) for name in ("Wheel-Version", "Root-Is-Purelib", "Tag")] != [
+        ["1.0"], ["true"], ["py3-none-any"]
+    ]:
+        fail("wheel: WHEEL is incomplete or not for py3-none-any")
     project = tomllib.loads(source["pyproject.toml"].decode())["project"]
     stem = f"{project['name'].replace('-', '_')}-{project['version']}"
     scripts = ConfigParser(delimiters="=", interpolation=None)
@@ -87,6 +92,7 @@ def main(dist: Path) -> None:
     if (
         {name: dict(scripts[name]) for name in scripts.sections()}
         != {"console_scripts": project["scripts"]}
+        or not metadata["Metadata-Version"]
         or (metadata["Name"], metadata["Version"]) != (project["name"], project["version"])
         or sorted(metadata.get_all("Requires-Dist")) != sorted(project["dependencies"])
         or metadata["Requires-Python"] != project["requires-python"]

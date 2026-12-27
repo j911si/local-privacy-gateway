@@ -22,8 +22,8 @@ All notable changes to this project are documented in this file. The format foll
   test only when Windows reports the missing right, and CI fails if one of them is skipped where the
   right is expected. A second CI job runs them as a standard user.
 - Releases are built in a job in which no test has run. The content of both packages is compared
-  with the tagged commit before publishing, and the published files are installed and used on Linux,
-  macOS and Windows afterwards.
+  with the tagged commit, and both are installed and used on Linux, macOS and Windows before they
+  are published. Afterwards the wheel is installed from PyPI on the three systems.
 - The JavaScript actions run on Node.js 24, and CI pins all actions to commits too.
 
 ### Thanks
