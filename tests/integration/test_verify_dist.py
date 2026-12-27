@@ -55,7 +55,7 @@ def project(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
     git(tmp_path, "add", ".")
     git(tmp_path, "commit", "-q", "-m", "x")
     metadata = (
-        "Metadata-Version: 2.4\nName: demo-pkg\nVersion: 1.0\nRequires-Python: >=3.12\n"
+        "Metadata-Version: 2.5\nName: demo-pkg\nVersion: 1.0\nRequires-Python: >=3.12\n"
         "Requires-Dist: pyyaml>=6\n\nDemo\n"
     )
     dist = tmp_path / "dist"
@@ -151,6 +151,28 @@ def test_wrong_metadata_with_a_matching_record_is_refused(
     before = files.pop(f"{INFO}RECORD")
     rewrite(project, f"{INFO}RECORD", before, record(files))
     assert message in verify(project).stderr
+
+
+@pytest.mark.parametrize("wrong", ["nonsense", "2.4\nMetadata-Version: 2.5"])
+def test_a_wrong_metadata_version_in_both_packages_is_refused(project: Path, wrong: str) -> None:
+    dist = project / "dist"
+    old, new = "Metadata-Version: 2.5", f"Metadata-Version: {wrong}"
+    with zipfile.ZipFile(next(dist.glob("*.whl"))) as archive:
+        files = {entry: archive.read(entry).decode() for entry in archive.namelist()}
+    before = files.pop(f"{INFO}RECORD")
+    files[f"{INFO}METADATA"] = files[f"{INFO}METADATA"].replace(old, new)
+    rewrite(project, f"{INFO}METADATA", old, new)
+    rewrite(project, f"{INFO}RECORD", before, record(files))
+    sdist = dist / "demo_pkg-1.0.tar.gz"
+    with tarfile.open(sdist) as archive:
+        entries = {m.name: archive.extractfile(m).read() for m in archive.getmembers()}
+    entries["demo_pkg-1.0/PKG-INFO"] = files[f"{INFO}METADATA"].encode()
+    with tarfile.open(sdist, "w:gz") as archive:
+        for name, data in entries.items():
+            entry = tarfile.TarInfo(name)
+            entry.size = len(data)
+            archive.addfile(entry, io.BytesIO(data))
+    assert "metadata does not match" in verify(project).stderr
 
 
 def test_an_sdist_that_is_not_gzip_is_refused(project: Path) -> None:
