@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import base64
+import gzip
+import hashlib
+import io
 import shutil
 import subprocess
 import sys
+import tarfile
 import zipfile
 from pathlib import Path
 
@@ -25,14 +30,17 @@ def verify(folder: Path) -> subprocess.CompletedProcess[str]:
     return subprocess.run(command, cwd=folder, capture_output=True, text=True, check=False)
 
 
+def record(files: dict[str, str]) -> str:
+    rows = []
+    for name, text in files.items():
+        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).decode()
+        rows.append(f"{name},sha256={digest.rstrip('=')},{len(text.encode())}")
+    return "\n".join([*rows, f"{INFO}RECORD,,"]) + "\n"
+
+
 @pytest.fixture
 def project(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
     """A tiny project with a hand-made wheel and sdist, so no build backend is needed."""
-    import base64
-    import hashlib
-    import io
-    import tarfile
-
     files = {
         "LICENSE": "MIT\n",
         "README.md": "Demo\n",
@@ -60,15 +68,11 @@ def project(tmp_path: Path, request: pytest.FixtureRequest) -> Path:
     wheel = {
         "privacy_gateway/__init__.py": files["privacy_gateway/__init__.py"],
         f"{INFO}METADATA": metadata,
-        f"{INFO}WHEEL": "Wheel-Version: 1.0\n",
+        f"{INFO}WHEEL": "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
         f"{INFO}entry_points.txt": "[console_scripts]\npgw = privacy_gateway:x\n",
         f"{INFO}licenses/LICENSE": files["LICENSE"],
     }
-    rows = []
-    for name, text in wheel.items():
-        digest = base64.urlsafe_b64encode(hashlib.sha256(text.encode()).digest()).decode()
-        rows.append(f"{name},sha256={digest.rstrip('=')},{len(text.encode())}")
-    wheel[f"{INFO}RECORD"] = "\n".join([*rows, f"{INFO}RECORD,,"]) + "\n"
+    wheel[f"{INFO}RECORD"] = record(wheel)
     with zipfile.ZipFile(dist / "demo_pkg-1.0-py3-none-any.whl", "w") as archive:
         for name, text in wheel.items():
             archive.writestr(name, text)
@@ -128,3 +132,30 @@ def test_other_files_or_names_are_refused(project: Path) -> None:
     (dist / "second-1.0-py3-none-any.whl").unlink()
     wheel.rename(dist / "demo_pkg-1.0-cp312-none-any.whl")
     assert "does not match pyproject.toml" in verify(project).stderr
+
+
+@pytest.mark.parametrize(
+    ("name", "old", "new", "message"),
+    [
+        ("WHEEL", "Root-Is-Purelib: true\n", "", "WHEEL is incomplete"),
+        ("WHEEL", "py3-none-any", "cp312-none-any", "WHEEL is incomplete"),
+        ("entry_points.txt", "pgw", "PGW", "does not match pyproject.toml"),
+    ],
+)
+def test_wrong_metadata_with_a_matching_record_is_refused(
+    project: Path, name: str, old: str, new: str, message: str
+) -> None:
+    rewrite(project, INFO + name, old, new)
+    with zipfile.ZipFile(next((project / "dist").glob("*.whl"))) as archive:
+        files = {entry: archive.read(entry).decode() for entry in archive.namelist()}
+    before = files.pop(f"{INFO}RECORD")
+    rewrite(project, f"{INFO}RECORD", before, record(files))
+    assert message in verify(project).stderr
+
+
+def test_an_sdist_that_is_not_gzip_is_refused(project: Path) -> None:
+    sdist = project / "dist" / "demo_pkg-1.0.tar.gz"
+    sdist.write_bytes(gzip.decompress(sdist.read_bytes()))
+    done = verify(project)
+    assert done.returncode != 0
+    assert "not a gzip file" in done.stderr

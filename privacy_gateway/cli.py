@@ -51,6 +51,7 @@ def _write_output(target: Path | None, text: str, endings: list[str]) -> None:
         text = LINE_ENDING.sub(lambda _: next(original), text)
     elif len(set(endings)) > 1:
         print("warning: mixed line endings and a value across lines, the output uses LF", file=sys.stderr)
+        text = LINE_ENDING.sub("\n", text)
     elif endings and endings[0] != "\n":  # a restored value can bring its own line endings
         text = LINE_ENDING.sub(endings[0], text)
     if target is None:
@@ -98,7 +99,7 @@ def _pseudonymize(args: argparse.Namespace) -> int:
             return EXIT_FAIL_CLOSED
         _write_output(args.out, output, endings)
         if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
-            print("warning: no line ending left in the output, restore will use LF", file=sys.stderr)
+            print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
         print(f"session: {session_id}", file=sys.stderr)
         if args.session_file is not None:
             _write_private(args.session_file, session_id)

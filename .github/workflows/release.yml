@@ -56,6 +56,9 @@ jobs:
   build:
     needs: test
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash # with pipefail
     outputs:
       sha256: ${{ steps.hashes.outputs.sha256 }}
     steps:
@@ -66,13 +69,18 @@ jobs:
         with:
           python-version: "3.12"
           enable-cache: false
-      - run: test "$(git rev-parse HEAD)" = "${GITHUB_SHA}" && test -z "$(git status --porcelain --ignored)"
+      - name: The checkout is the tagged commit and holds nothing else
+        run: |
+          test "$(git rev-parse HEAD)" = "${GITHUB_SHA}"
+          rest=$(git status --porcelain --ignored)
+          test -z "$rest"
       - run: uv build --no-sources --build-constraints build-constraints.txt --require-hashes
       - name: Packages hold exactly the files of the tagged commit
         run: uv run --no-project python -I scripts/verify_dist.py dist
       - id: hashes
         run: |
           (cd dist && sha256sum -- *) | tee hashes
+          test "$(wc -l < hashes)" -eq 2
           { echo "sha256<<END"; cat hashes; echo END; } >> "$GITHUB_OUTPUT"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -81,8 +89,33 @@ jobs:
           if-no-files-found: error
           retention-days: 90
 
-  publish:
+  # The very files that are published next, still without any right to publish.
+  install:
     needs: build
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - run: ./scripts/install_and_smoke_test.sh dist/*.whl "${GITHUB_REF_NAME#v}"
+      - run: ./scripts/install_and_smoke_test.sh dist/*.tar.gz "${GITHUB_REF_NAME#v}"
+
+  publish:
+    needs: [build, install]
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

@@ -503,7 +503,8 @@ pgw restore --session ID [FILE|-] [--config PATH] [--mode strict|lenient] [--out
 ```
 
 Maps the tokens in the model's answer back to the stored values. Every spelling has its own
-token, so a token always restores to exactly the text it replaced.
+token, so a token restores to exactly the text it replaced. The
+[known limits](#known-limits) name the exceptions for line breaks inside a value.
 
 - **`strict`** (default, configurable via `restore.mode` / `PGW_RESTORE_MODE`): every token must be
   known. An unknown token is an error and aborts with exit code 1. Use it when you must be certain
@@ -1545,7 +1546,9 @@ Supporting properties:
   kinds of files come back with LF instead, and `pgw pseudonymize` prints a warning: a mixed file with
   a line break inside a replaced value (a name split over two lines, for example), and a CRLF or CR
   file in which every line break is inside a replaced value. The vault stores such a value with LF,
-  so that the same value gets the same token whatever its line ending is.
+  so that the same value gets the same token whatever its line ending is. A value the library or the
+  proxy stored with other line breaks takes over those of the file when `pgw restore` writes a CRLF
+  or CR file.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
 - **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
@@ -1597,7 +1600,9 @@ Supporting properties:
   (docs about this gateway, for example) stays as literal text. A new token skips numbers that
   already appear in the text it is issued for, but a literal that first shows up in a later turn
   can still match a token issued earlier; a restored answer can then show that value where the
-  model quoted the literal. Nothing leaves your machine through this.
+  model quoted the literal. The same happens to a file you pass to `pgw pseudonymize --session-key`:
+  its literal comes back as the value, without a warning. In a session of its own, `pgw restore`
+  stops with an unknown token instead. Nothing leaves your machine through this.
 - **Prompt caching.** A new known value changes older messages of the same conversation, which
   invalidates Anthropic's prompt cache for that one request.
 - **Rescan budget.** `PGW_PROXY_RESCAN_BUDGET` is checked between strings; one very long string can
