@@ -1,14 +1,17 @@
 from __future__ import annotations
 
 import os
+import sqlite3
 import subprocess
 import sys
 from itertools import product
 from pathlib import Path
+from typing import IO, Any
 
 import pytest
 
-from privacy_gateway.cli import main
+from privacy_gateway.cli import _write_private, main
+from privacy_gateway.model import PrivacyGatewayError
 
 CLASS_COUNT = 141
 FIXTURE = "customer_letter_de"
@@ -21,12 +24,12 @@ INHERITED_ENV = ("PATH", "HOME")
 
 
 def run(
-    env: dict[str, str], *args: str, stdin: str | None = None
+    env: dict[str, str], *args: str, stdin: str | IO[Any] | None = None
 ) -> subprocess.CompletedProcess[str]:
     inherited = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
     return subprocess.run(
         [sys.executable, "-m", "privacy_gateway.cli", *args],
-        input=stdin,
+        **({"input": stdin} if stdin is None or isinstance(stdin, str) else {"stdin": stdin}),
         capture_output=True,
         encoding="utf-8",
         cwd=REPO_ROOT,
@@ -253,21 +256,219 @@ def test_a_value_across_lines_keeps_the_line_ending(
         assert (tmp_path / "back").read_bytes() == expected
 
 
-@pytest.mark.parametrize("target", ["in.txt", "out.txt", "OUT.txt", "sub/../out.txt"])
-def test_the_session_file_never_overwrites_the_input_or_the_output(
-    gateway_env: dict[str, str], tmp_path: Path, target: str
+def _link(kind: str, name: Path, target: Path) -> Path:
+    """Another name for `target`: the same path spelled differently, a link, or a second link."""
+    if kind == "dotdot":
+        (name.parent / "sub").mkdir(exist_ok=True)
+        return name.parent / "sub" / ".." / target.name
+    if kind == "symlink":
+        try:
+            name.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            pytest.skip("creating symbolic links needs a right this account lacks (WinError 1314)")
+    elif kind == "hardlink":
+        os.link(target, name)
+    return name if kind in ("symlink", "hardlink") else target
+
+
+@pytest.mark.parametrize("kind", ["same", "dotdot", "symlink", "hardlink"])
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize(
+    ("name", "option"),
+    [("pseudonymize", "--out"), ("pseudonymize", "--session-file"), ("restore", "--out")],
+)
+def test_the_input_file_is_never_overwritten(
+    gateway_env: dict[str, str], tmp_path: Path, name: str, option: str, redirected: bool, kind: str
 ) -> None:
-    source, out = tmp_path / "in.txt", tmp_path / "out.txt"
-    (tmp_path / "sub").mkdir()
+    source = tmp_path / "in.txt"
+    content = f"IBAN {IBAN}"
+    source.write_text(content, encoding="utf-8")
+    args = [name, option, str(_link(kind, tmp_path / "other.txt", source))]
+    if name == "restore":
+        made = run(gateway_env, "pseudonymize", stdin=content)
+        args += ["--session", made.stderr.rsplit("session: ", 1)[1].strip()]
+        content = made.stdout
+        assert IBAN not in content
+        source.write_text(content, encoding="utf-8")
+    if redirected:
+        with source.open("rb") as handle:
+            result = run(gateway_env, *args, stdin=handle)
+    else:
+        result = run(gateway_env, *args, str(source))
+    assert result.returncode == 1, result.stderr
+    assert option in result.stderr
+    assert result.stdout == ""
+    assert source.read_text(encoding="utf-8") == content
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("option", ["--out", "--session-file"])
+def test_a_path_that_becomes_the_input_only_during_the_run_does_not_overwrite_it(
+    gateway_env: dict[str, str], tmp_path: Path, option: str
+) -> None:
+    source = tmp_path / "in.txt"
     source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    # the audit log creates the folder, so the path leads to the input only after the first check
+    env = {**gateway_env, "PGW_AUDIT_LOG": str(tmp_path / "later" / "audit.jsonl")}
+    target = f"{tmp_path}/later/../in.txt"
+    result = run(env, "pseudonymize", str(source), option, target)
+    assert result.returncode == 1
+    assert option in result.stderr
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+@pytest.mark.posix_only
+def test_an_existing_output_survives_when_the_session_file_becomes_its_second_link(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("before", encoding="utf-8")
+    os.link(saved, tmp_path / "alias.txt")
+    env = {**gateway_env, "PGW_AUDIT_LOG": str(tmp_path / "later" / "audit.jsonl")}
     result = run(
-        gateway_env, "pseudonymize", str(source), "--out", str(out),
-        "--session-file", str(tmp_path / target),
+        env, "pseudonymize", "--out", str(saved), "--session-file",
+        f"{tmp_path}/later/../alias.txt", stdin=f"IBAN {IBAN}",
     )  # fmt: skip
     assert result.returncode == 1
     assert "--session-file" in result.stderr
+    assert saved.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.parametrize("mode", ["r+b", "ab"])
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize("command", ["pseudonymize", "restore"])
+def test_standard_output_never_goes_into_the_input_file(
+    gateway_env: dict[str, str], tmp_path: Path, command: str, redirected: bool, mode: str
+) -> None:
+    made = run(gateway_env, "pseudonymize", stdin=f"IBAN {IBAN}")
+    session_id = made.stderr.rsplit("session: ", 1)[1].strip()
+    source = tmp_path / "in.txt"
+    source.write_text(made.stdout, encoding="utf-8")
+    args = [command] + (["--session", session_id] if command == "restore" else [])
+    with source.open("rb") as read, source.open(mode) as write:
+        result = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args, *([] if redirected else [str(source)])],
+            env={**os.environ, **gateway_env}, stdin=read if redirected else subprocess.DEVNULL,
+            stdout=write, stderr=subprocess.PIPE, encoding="utf-8", check=False,
+        )  # fmt: skip
+    assert result.returncode == 1, result.stderr
+    assert "standard output" in result.stderr
+    assert source.read_text(encoding="utf-8") == made.stdout
+
+
+@pytest.mark.parametrize("mode", ["r+b", "ab"])
+@pytest.mark.parametrize("with_stdout", [False, True])
+@pytest.mark.parametrize("command", ["pseudonymize", "restore"])
+def test_no_message_goes_into_the_input_file(
+    gateway_env: dict[str, str], tmp_path: Path, command: str, with_stdout: bool, mode: str
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    args = [command, str(source)] + (["--session", "x"] if command == "restore" else [])
+    with source.open(mode) as write:
+        result = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args],
+            env={**os.environ, **gateway_env}, stdin=subprocess.DEVNULL, check=False,
+            stdout=write if with_stdout else subprocess.DEVNULL, stderr=write,
+        )  # fmt: skip
+    assert result.returncode == 1
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
-    assert not out.exists()
+
+
+@pytest.mark.parametrize("session_file", ["missing/id", "folder"])
+def test_an_unusable_session_file_keeps_the_existing_output(
+    gateway_env: dict[str, str], tmp_path: Path, session_file: str
+) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("before", encoding="utf-8")
+    (tmp_path / "folder").mkdir()
+    result = run(
+        gateway_env, "pseudonymize", "--out", str(saved), "--session-file",
+        str(tmp_path / session_file), stdin=f"IBAN {IBAN}",
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "Traceback" not in result.stderr
+    assert saved.read_text(encoding="utf-8") == "before"
+
+
+def test_the_open_file_is_compared_before_it_is_emptied(tmp_path: Path) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text("before", encoding="utf-8")
+    with pytest.raises(PrivacyGatewayError, match="--out"):
+        _write_private(source, "x", os.stat(source))
+    assert source.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.parametrize("exists", [False, True])
+@pytest.mark.parametrize(
+    ("name", "other"),
+    [("out.txt", "out.txt"), ("out.txt", "sub/../out.txt"), ("out.txt", "OUT.txt"),
+     ("caf\u00e9.txt", "cafe\u0301.txt")],
+)  # fmt: skip
+def test_the_session_file_never_overwrites_the_output(
+    gateway_env: dict[str, str], tmp_path: Path, name: str, other: str, exists: bool
+) -> None:
+    out, session_file = tmp_path / name, tmp_path / other
+    (tmp_path / "sub").mkdir()
+    out.write_text("before", encoding="utf-8")
+    same = session_file.exists()  # depends on the disk for the last two pairs
+    if not exists:
+        out.unlink()
+    result = run(
+        gateway_env, "pseudonymize", "--out", str(out), "--session-file", str(session_file),
+        stdin=f"IBAN {IBAN}",
+    )  # fmt: skip
+    assert result.returncode == (1 if same else 0), result.stderr
+    assert not same or "--session-file" in result.stderr
+    if same and exists:
+        assert out.read_text(encoding="utf-8") == "before"
+    elif same:  # refused at the latest when both files are open, before anything is written
+        assert not out.exists() or out.read_text(encoding="utf-8") == ""
+    else:
+        assert out.read_text(encoding="utf-8") == "IBAN <IBAN_001>"
+    if not same:
+        session_id = result.stderr.rsplit("session: ", 1)[1].strip()
+        assert session_file.read_text(encoding="utf-8") == session_id
+
+
+def test_redirected_input_that_cannot_be_identified_is_refused(
+    gateway_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:  # fmt: skip
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+
+    fstat = os.fstat
+    with source.open(encoding="utf-8") as handle:
+
+        def broken(descriptor: int) -> os.stat_result:
+            if descriptor == handle.fileno():
+                raise OSError("cannot identify")
+            return fstat(descriptor)
+
+        monkeypatch.setattr(sys, "stdin", handle)
+        monkeypatch.setattr("privacy_gateway.cli.os.fstat", broken)
+        code = main(["pseudonymize", "--out", str(source)])
+        monkeypatch.undo()
+    assert code == 1
+    assert "cannot identify" in capsys.readouterr().err
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+def test_a_new_name_that_differs_only_in_case_is_allowed_where_the_disk_allows_it(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    source, out = tmp_path / "Brief.txt", tmp_path / "brief.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    same = out.exists()
+    result = run(gateway_env, "pseudonymize", str(source), "--out", str(out))
+    assert result.returncode == (1 if same else 0)
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+    assert same or out.read_text(encoding="utf-8") == "IBAN <IBAN_001>"
 
 
 @pytest.mark.parametrize("command", [("pseudonymize",), ("vault", "list")])
@@ -286,3 +487,30 @@ def test_a_damaged_vault_is_an_error_message_not_a_traceback(
     assert "Traceback" not in result.stderr
     assert IBAN not in result.stdout + result.stderr
     assert vault.read_bytes() == damaged
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "UPDATE sessions SET created_at = CAST(x'53454e54494e454cff' AS TEXT)",
+        "UPDATE mappings SET attributes_json = '{SENTINEL'",
+        f"UPDATE mappings SET attributes_json = '{'[' * 10_000}'",
+        "UPDATE mappings SET nonce = x'53'",
+        "UPDATE mappings SET nonce = 'SENTINEL'",
+    ],
+)
+def test_a_damaged_row_ends_without_a_traceback_and_without_its_content(
+    gateway_env: dict[str, str], damage: str
+) -> None:
+    made = run(gateway_env, "pseudonymize", stdin=f"IBAN {IBAN}")
+    session_id = made.stderr.rsplit("session: ", 1)[1].strip()
+    connection = sqlite3.connect(gateway_env["PGW_VAULT_DB"])
+    connection.execute(damage)
+    connection.commit()
+    connection.close()
+    command = ("vault", "list") if "created_at" in damage else ("restore", "--session", session_id)
+    result = run(gateway_env, *command, stdin=made.stdout)
+    assert result.returncode == 1
+    assert result.stderr.startswith("error: ")
+    assert "Traceback" not in result.stderr
+    assert "SENTINEL" not in result.stdout + result.stderr

@@ -9,17 +9,27 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 - The proxy checks requests in one worker thread instead of on its event loop. While a large request
   is checked, `/health` and streamed answers of other conversations go on. Still only one request is
-  checked at a time, and the others wait for it. See the availability limits in the README for
-  measurements and the remaining pauses.
+  checked at a time, and the others wait for it. `/health` can still take seconds when an answer
+  streams at the same moment; the availability limits in the README have the measurements.
 - An answer is restored from the mappings the session had when its request was cleared for sending.
 - A session without a key is purged from the vault before its request goes upstream. If the purge
   fails, nothing is sent. Before, an aborted stream could leave such a session in the vault.
 - On shutdown the proxy closes its vault after the checks that are still running.
 - `create_app` refuses a gateway whose vault is already open.
+- `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through
+  another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
+  `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
+  extended the original. If standard error goes into one of these files, `pgw` ends with exit code 1
+  and no message. A shell redirection such as `> file` empties the file before `pgw` starts,
+  so `pgw` cannot protect it.
 
 ### Fixed
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.
+- `--session-file` and `--out` on the same file are refused; the session id replaced the output. An
+  unusable `--session-file` is noticed before an existing `--out` file is replaced.
+- A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
+  with an error message instead of a traceback.
 
 ## Unreleased (0.2.3)
 

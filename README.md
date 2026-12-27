@@ -458,8 +458,10 @@ pgw pseudonymize [FILE|-] [--config PATH] [--out PATH] [--session-file PATH]
                           [--session-key KEY] [--report json|text]
 ```
 
-Writes the pseudonymized text to stdout or `--out` (mode `0600`). The session id always goes to
-stderr; `--session-file` additionally writes it to a file with mode `0600`.
+Writes the pseudonymized text to stdout or `--out`. The session id always goes to stderr;
+`--session-file` additionally writes it to a file. On Linux and macOS a new file gets mode
+`0600` (less what the umask removes) and an existing file keeps its mode. An output that is the
+input file is refused, also through a link or `>> file`.
 
 ```bash
 uv run pgw pseudonymize letter.txt --out letter.safe.txt --session-file sid.txt --report text
