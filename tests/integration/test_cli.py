@@ -3,9 +3,12 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 
 import pytest
+
+from privacy_gateway.cli import main
 
 CLASS_COUNT = 141
 FIXTURE = "customer_letter_de"
@@ -157,12 +160,13 @@ def test_pseudonymize_without_session_key_replaces_a_name_glued_to_digits(
     )
 
 
-@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r"])
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r", "mixed"])
 @pytest.mark.parametrize("piped", [False, True])
 def test_round_trip_keeps_line_endings_byte_for_byte(
     gateway_env: dict[str, str], tmp_path: Path, ending: str, piped: bool
 ) -> None:
-    original = f"Grüße an Ágnes, {IBAN}{ending}zweite Zeile{ending}{ending}ohne Ende".encode()
+    first, second, third = ("\r\n", "\n", "\r") if ending == "mixed" else (ending,) * 3
+    original = f"Grüße an Ágnes, {IBAN}{first}zweite Zeile{second}{third}ohne Ende".encode()
     source, safe, back = (tmp_path / name for name in ("in.txt", "safe.txt", "back.txt"))
     session_file = tmp_path / "session.txt"
     source.write_bytes(original)
@@ -204,14 +208,31 @@ def test_line_endings_do_not_change_what_is_detected(
     assert outputs[1] == outputs[0].replace(b"\n", b"\r\n")
 
 
-def test_mixed_line_endings_become_lf_with_a_warning(
-    gateway_env: dict[str, str], tmp_path: Path
+def test_line_endings_come_back_exactly_or_with_a_warning(
+    gateway_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
 ) -> None:
-    (tmp_path / "in").write_bytes(b"a\r\nb\nc")
-    done = run(gateway_env, "pseudonymize", str(tmp_path / "in"), "--out", str(tmp_path / "out"))
-    assert done.returncode == 0
-    assert "mixed line endings" in done.stderr
-    assert (tmp_path / "out").read_bytes() == b"a\nb\nc"
+    """Every combination in front of, inside and behind a value. Nothing may be lost silently."""
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+    source, safe, session, back = (tmp_path / name for name in ("in", "safe", "sid", "back"))
+    endings = ("\n", "\r\n", "\r")
+    for before, inside, behind in product(endings, (" ", *endings), ("", *endings)):
+        original = f"Vorab{before}Name: Anna{inside}Müller{behind}{'Ende' if behind else ''}".encode()
+        source.write_bytes(original)
+        files = ["--out", str(safe), "--session-file", str(session)]
+        assert main(["pseudonymize", str(source), *files]) == 0
+        warned = "warning: " in capsys.readouterr().err
+        assert "Müller" not in safe.read_text(encoding="utf-8")
+        session_id = session.read_text(encoding="utf-8")
+        assert main(["restore", "--session", session_id, str(safe), "--out", str(back)]) == 0
+        capsys.readouterr()
+        lossy = inside != " " and len({before, inside, behind} - {""}) > 1
+        assert warned is lossy, original
+        lf = original.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        assert back.read_bytes() == (lf if lossy else original)
 
 
 @pytest.mark.parametrize("ending", ["\r\n", "\r"])

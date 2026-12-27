@@ -20,22 +20,18 @@ EXIT_FAIL_CLOSED = 2
 
 REPORT_FORMATS = ("json", "text")
 RESTORE_MODES = ("strict", "lenient")
+LINE_ENDING = re.compile(r"\r\n|\r|\n")
 
 
-def _read_input(source: str) -> tuple[str, str]:
-    """Return the text with LF line endings, which the rules expect, and its original ending."""
+def _read_input(source: str) -> tuple[str, list[str]]:
+    """Return the text with LF line endings, which the rules expect, and its original endings."""
     if source == "-":
         sys.stdin.reconfigure(encoding="utf-8", newline="")  # Windows pipes default to cp1252
         raw = sys.stdin.read()
     else:
         with open(source, encoding="utf-8", newline="") as handle:
             raw = handle.read()
-    text = raw.replace("\r\n", "\n").replace("\r", "\n")
-    for ending in ("\n", "\r\n", "\r"):
-        if text.replace("\n", ending) == raw:
-            return text, ending
-    print("warning: mixed line endings, the output uses LF", file=sys.stderr)
-    return text, "\n"
+    return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw)
 
 
 def _write_private(target: Path, text: str) -> None:
@@ -49,9 +45,14 @@ def _write_private(target: Path, text: str) -> None:
         handle.write(text)
 
 
-def _write_output(target: Path | None, text: str, ending: str) -> None:
-    if ending != "\n":  # a restored value can bring its own line endings
-        text = re.sub(r"\r\n|\r|\n", ending, text)
+def _write_output(target: Path | None, text: str, endings: list[str]) -> None:
+    if len(LINE_ENDING.findall(text)) == len(endings):  # none was inside a value, so they pair up
+        original = iter(endings)
+        text = LINE_ENDING.sub(lambda _: next(original), text)
+    elif len(set(endings)) > 1:
+        print("warning: mixed line endings and a value across lines, the output uses LF", file=sys.stderr)
+    elif endings and endings[0] != "\n":  # a restored value can bring its own line endings
+        text = LINE_ENDING.sub(endings[0], text)
     if target is None:
         sys.stdout.reconfigure(encoding="utf-8", newline="")
         sys.stdout.write(text)
@@ -78,7 +79,7 @@ def _write_report(report_format: str | None, report: SummaryReport) -> None:
 
 
 def _pseudonymize(args: argparse.Namespace) -> int:
-    text, ending = _read_input(args.file)
+    text, endings = _read_input(args.file)
     with Gateway(args.config) as gateway:
         try:
             if args.session_key is None:
@@ -95,8 +96,8 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL_CLOSED
-        _write_output(args.out, output, ending)
-        if ending != "\n" and "\n" not in output:
+        _write_output(args.out, output, endings)
+        if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
             print("warning: no line ending left in the output, restore will use LF", file=sys.stderr)
         print(f"session: {session_id}", file=sys.stderr)
         if args.session_file is not None:
@@ -107,10 +108,10 @@ def _pseudonymize(args: argparse.Namespace) -> int:
 
 
 def _restore(args: argparse.Namespace) -> int:
-    text, ending = _read_input(args.file)
+    text, endings = _read_input(args.file)
     with Gateway(args.config) as gateway:
         result = gateway.restore(text, args.session, args.mode)
-    _write_output(args.out, result.text, ending)
+    _write_output(args.out, result.text, endings)
     if result.unknown_tokens:
         print(f"unknown tokens: {', '.join(result.unknown_tokens)}", file=sys.stderr)
     return EXIT_OK

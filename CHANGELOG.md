@@ -10,8 +10,9 @@ All notable changes to this project are documented in this file. The format foll
 - `pgw pseudonymize` and `pgw restore` keep line endings. On Windows LF became CRLF, on Linux and
   macOS CRLF became LF, although the README promised a byte-identical round trip. All earlier
   versions are affected; the proxy is not. Detection works on LF text, as it always did
-  for files and now also for piped text. Two cases still come back with LF, with a warning: a file
-  that mixes line endings, and a CRLF or CR file with every line break inside a replaced value.
+  for files and now also for piped text. Files that mix line endings
+  keep them too. Two cases still come back with LF, with a warning: a mixed file with a line break
+  inside a replaced value, and a CRLF or CR file with every line break inside a replaced value.
 - Text piped into or out of `pgw` is UTF-8 on every system, like files. On Windows it was read in
   the ANSI code page, which failed on some letters and turned others into different characters.
 - Links in the README work on PyPI.

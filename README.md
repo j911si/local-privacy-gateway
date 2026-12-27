@@ -260,8 +260,9 @@ Mit freundlichen Grüßen
 ```
 
 The sentence structure survives, the grammatical gender survives in the label, and the same person
-gets the same token in the salutation and in the signature. Restoring is byte-identical, line endings
-included:
+gets the same token in the salutation and in the signature. Restoring gives back the same bytes,
+line endings included. The [known limits](#known-limits) list the exceptions: redacted secrets, and some files
+in which a line ends inside a replaced value.
 
 ```bash
 uv run pgw restore --session "$(cat /tmp/sid)" /tmp/letter.safe.txt --out /tmp/letter.restored.txt
@@ -1539,8 +1540,12 @@ Supporting properties:
 - **`thinking` blocks keep their tokens.** They are signed by Anthropic, so the proxy cannot rewrite
   them. Extended-thinking text you see may contain `<IBAN_001>` instead of the value.
 - **Redaction is irreversible.** A round trip is byte-identical only for documents that contain no
-  `redact` class; everything else comes back with `<CLASS_REDACTED>`. A file that mixes LF, CRLF or CR,
-  or a CRLF or CR file with every line break inside a replaced value, comes back with LF, and `pgw` prints a warning.
+  `redact` class; everything else comes back with `<CLASS_REDACTED>`.
+- **Line breaks inside a replaced value.** `pgw` keeps LF, CRLF and CR, also mixed in one file. Two
+  kinds of files come back with LF instead, and `pgw pseudonymize` prints a warning: a mixed file with
+  a line break inside a replaced value (a name split over two lines, for example), and a CRLF or CR
+  file in which every line break is inside a replaced value. The vault stores such a value with LF,
+  so that the same value gets the same token whatever its line ending is.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
 - **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While

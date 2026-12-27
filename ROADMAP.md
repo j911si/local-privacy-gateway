@@ -25,18 +25,15 @@ The version numbers after 0.2.2 are planning targets, not commitments.
 What 0.2.1 contains is in the [changelog](CHANGELOG.md). In progress for 0.2.3, on a branch and not
 released:
 
-- `pgw` keeps line endings, and text through pipes is UTF-8 on Windows as well.
+- `pgw` keeps line endings (the README lists two exceptions), and text through pipes is UTF-8 on Windows as well.
 - Windows tests that run without administrator rights and in any display language.
 - Release process: packages built apart from the tests, their content compared with the tagged
   commit, and an automatic installation from PyPI on Linux, macOS and Windows after each release.
 
-Planned, not started:
+Not part of 0.2.3. Each of these is decided on its own, without a version:
 
 - PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
   closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.
-
-Under consideration for 0.2.3:
-
 - Tool descriptions: e-mail addresses and tax IDs in them refuse the whole request with 422. Whether
   descriptions may be pseudonymized is not decided.
 - `search_result` blocks, `document` blocks with a `content` source, titles and metadata: values
