@@ -8,25 +8,26 @@ no dates. What exists today is described in the [README](README.md) and in the
 
 Positioning: international by design, local by policy, privacy by default.
 
-The version numbers after 0.2.1 are planning targets, not commitments.
+The version numbers after 0.2.2 are planning targets, not commitments.
 
 | Version | Focus |
 |---|---|
 | 0.2.0 | Public alpha: GitHub release, PyPI package |
 | 0.2.1 | Windows support, resource limits, checks of where private files are, large tool lists |
-| 0.2.2 | Open points from 0.2.1 (see below) |
+| 0.2.2 | Packaging fix, same code as 0.2.1 |
+| 0.2.3 | Open points from 0.2.1 (see below) |
 | 0.3.0 | International detection and country packs |
 | 0.9.0 | Release candidate |
 | 1.0.0 | Stable, production-ready gateway |
 
-### 0.2.2: open points from 0.2.1
+### 0.2.3: open points from 0.2.1
 
-What 0.2.1 contains is in the [changelog](CHANGELOG.md). Planned for 0.2.2:
+What 0.2.1 contains is in the [changelog](CHANGELOG.md). Planned for 0.2.3:
 
 - PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
   closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.
 
-Under consideration for 0.2.2:
+Under consideration for 0.2.3:
 
 - Tool descriptions: e-mail addresses and tax IDs in them refuse the whole request with 422. Whether
   descriptions may be pseudonymized is not decided.
