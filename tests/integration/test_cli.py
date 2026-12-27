@@ -5,6 +5,7 @@ import subprocess
 import sys
 from itertools import product
 from pathlib import Path
+from typing import IO, Any
 
 import pytest
 
@@ -21,12 +22,12 @@ INHERITED_ENV = ("PATH", "HOME")
 
 
 def run(
-    env: dict[str, str], *args: str, stdin: str | None = None
+    env: dict[str, str], *args: str, stdin: str | IO[Any] | None = None
 ) -> subprocess.CompletedProcess[str]:
     inherited = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
     return subprocess.run(
         [sys.executable, "-m", "privacy_gateway.cli", *args],
-        input=stdin,
+        **({"input": stdin} if stdin is None or isinstance(stdin, str) else {"stdin": stdin}),
         capture_output=True,
         encoding="utf-8",
         cwd=REPO_ROOT,
@@ -253,21 +254,80 @@ def test_a_value_across_lines_keeps_the_line_ending(
         assert (tmp_path / "back").read_bytes() == expected
 
 
-@pytest.mark.parametrize("target", ["in.txt", "out.txt", "OUT.txt", "sub/../out.txt"])
-def test_the_session_file_never_overwrites_the_input_or_the_output(
-    gateway_env: dict[str, str], tmp_path: Path, target: str
+def _link(kind: str, name: Path, target: Path) -> Path:
+    """Another name for `target`: the same path spelled differently, a link, or a second link."""
+    if kind == "dotdot":
+        (name.parent / "sub").mkdir(exist_ok=True)
+        return name.parent / "sub" / ".." / target.name
+    if kind == "symlink":
+        try:
+            name.symlink_to(target)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            pytest.skip("creating symbolic links needs a right this account lacks (WinError 1314)")
+    elif kind == "hardlink":
+        os.link(target, name)
+    return name if kind in ("symlink", "hardlink") else target
+
+
+@pytest.mark.parametrize("kind", ["same", "dotdot", "symlink", "hardlink"])
+@pytest.mark.parametrize("redirected", [False, True])
+@pytest.mark.parametrize(
+    ("name", "option"),
+    [("pseudonymize", "--out"), ("pseudonymize", "--session-file"), ("restore", "--out")],
+)
+def test_the_input_file_is_never_overwritten(
+    gateway_env: dict[str, str], tmp_path: Path, name: str, option: str, redirected: bool, kind: str
 ) -> None:
-    source, out = tmp_path / "in.txt", tmp_path / "out.txt"
+    source = tmp_path / "in.txt"
+    content = f"IBAN {IBAN}".encode()
+    source.write_bytes(content)
+    args = [name, option, str(_link(kind, tmp_path / "other.txt", source))]
+    if name == "restore":
+        made = run(gateway_env, "pseudonymize", stdin=f"IBAN {IBAN}")
+        args += ["--session", made.stderr.rsplit("session: ", 1)[1].strip()]
+    if redirected:
+        with source.open("rb") as handle:
+            result = run(gateway_env, *args, stdin=handle)
+    else:
+        result = run(gateway_env, *args, str(source))
+    assert result.returncode == 1, result.stderr
+    assert option in result.stderr
+    assert result.stdout == ""
+    assert source.read_bytes() == content
+
+
+@pytest.mark.parametrize("session_file", ["out.txt", "OUT.txt", "sub/../out.txt"])
+@pytest.mark.parametrize("exists", [False, True])
+def test_the_session_file_never_overwrites_the_output(
+    gateway_env: dict[str, str], tmp_path: Path, session_file: str, exists: bool
+) -> None:
+    out = tmp_path / "out.txt"
     (tmp_path / "sub").mkdir()
-    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    if exists:
+        out.write_text("before", encoding="utf-8")
+        if not (tmp_path / session_file).exists():
+            pytest.skip("this disk tells upper and lower case apart, so these are two files")
     result = run(
-        gateway_env, "pseudonymize", str(source), "--out", str(out),
-        "--session-file", str(tmp_path / target),
+        gateway_env, "pseudonymize", "--out", str(out),
+        "--session-file", str(tmp_path / session_file), stdin=f"IBAN {IBAN}",
     )  # fmt: skip
     assert result.returncode == 1
     assert "--session-file" in result.stderr
+    assert not exists or out.read_text(encoding="utf-8") == "before"
+    assert exists or not out.exists()
+
+
+def test_a_new_name_that_differs_only_in_case_is_allowed_where_the_disk_allows_it(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    source, out = tmp_path / "Brief.txt", tmp_path / "brief.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    same = out.exists()
+    result = run(gateway_env, "pseudonymize", str(source), "--out", str(out))
+    assert result.returncode == (1 if same else 0)
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
-    assert not out.exists()
 
 
 @pytest.mark.parametrize("command", [("pseudonymize",), ("vault", "list")])

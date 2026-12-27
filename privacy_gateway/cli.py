@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import sys
 from pathlib import Path
 
@@ -35,22 +36,45 @@ def _read_input(source: str) -> tuple[str, list[str]]:
     return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw)
 
 
-def _same_file(one: Path, other: Path) -> bool:
-    if one.exists() and other.exists():
-        return os.path.samefile(one, other)
-    # new names that differ only in case are one file on macOS and Windows; refused everywhere
-    return os.path.realpath(one).casefold() == os.path.realpath(other).casefold()
+def _stat(path: str | Path) -> os.stat_result | None:
+    try:
+        return os.stat(path)
+    except FileNotFoundError:
+        return None
 
 
-def _refuse_overwriting_session_file(args: argparse.Namespace) -> None:
-    session_file = getattr(args, "session_file", None)
-    if session_file is None:
+def _input_stat(source: str) -> os.stat_result | None:
+    """The input file, also behind `< file`; None for a pipe or a terminal."""
+    if source != "-":
+        return _stat(source)
+    try:
+        found = os.fstat(sys.stdin.fileno())
+    except (OSError, ValueError):  # closed, or replaced by an object without a descriptor
+        return None
+    return found if stat.S_ISREG(found.st_mode) else None
+
+
+def _refuse_overwriting(args: argparse.Namespace) -> None:
+    """Raise when an output names the input file or the other output, through links too."""
+    out, session_file = getattr(args, "out", None), getattr(args, "session_file", None)
+    if out is None and session_file is None:
         return
-    others = [args.out] if args.out is not None else []
-    if args.file != "-":
-        others.append(Path(args.file))
-    if any(_same_file(session_file, other) for other in others):
-        raise PrivacyGatewayError("--session-file must not be the input file or the --out file")
+    source = _input_stat(args.file)
+    for option, target in (("--out", out), ("--session-file", session_file)):
+        existing = None if target is None else _stat(target)
+        if source is not None and existing is not None and os.path.samestat(source, existing):
+            raise PrivacyGatewayError(f"{option} is the input file, choose another file")
+    if out is None or session_file is None:
+        return
+    first, second = _stat(out), _stat(session_file)
+    if first is not None and second is not None:
+        same = os.path.samestat(first, second)
+    else:  # new names that differ only in case are one file on macOS and Windows
+        same = first is second and (
+            os.path.realpath(out).casefold() == os.path.realpath(session_file).casefold()
+        )
+    if same:
+        raise PrivacyGatewayError("--session-file is the --out file, choose another file")
 
 
 def _write_private(target: Path, text: str) -> None:
@@ -224,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
             if target is not None:
                 refuse_remote_location(target)
-        _refuse_overwriting_session_file(args)
+        _refuse_overwriting(args)
         return COMMANDS[args.command](args)
     except PrivacyGatewayError as exc:
         print(f"error: {exc}", file=sys.stderr)

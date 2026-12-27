@@ -458,7 +458,8 @@ pgw pseudonymize [FILE|-] [--config PATH] [--out PATH] [--session-file PATH]
                           [--session-key KEY] [--report json|text]
 ```
 
-Writes the pseudonymized text to stdout or `--out` (mode `0600`). The session id always goes to
+Writes the pseudonymized text to stdout or `--out` (mode `0600`). An output that is the input file
+is refused, also through a link. The session id always goes to
 stderr; `--session-file` additionally writes it to a file with mode `0600`.
 
 ```bash
