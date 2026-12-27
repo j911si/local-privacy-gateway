@@ -11,8 +11,15 @@ All notable changes to this project are documented in this file. The format foll
   is checked, `/health` and streamed answers of other conversations go on. Still only one request is
   checked at a time, and the others wait for it. See the availability limits in the README for
   measurements and the remaining pauses.
-- An answer is restored from the mappings the session had when its request was sent.
-- On shutdown the proxy closes its vault.
+- An answer is restored from the mappings the session had when its request was cleared for sending.
+- A session without a key is purged from the vault before its request goes upstream. If the purge
+  fails, nothing is sent. Before, an aborted stream could leave such a session in the vault.
+- On shutdown the proxy closes its vault after the checks that are still running.
+- `create_app` refuses a gateway whose vault is already open.
+
+### Fixed
+- The error for an unknown vault session no longer contains the session id, which could reach the
+  service log.
 
 ## Unreleased (0.2.3)
 

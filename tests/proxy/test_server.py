@@ -26,6 +26,9 @@ class StubSession:
         self.session_id = session_id
         self.restore_modes: list[str | None] = []
 
+    def snapshot(self) -> Any:
+        return self
+
     def pseudonymize_many(self, texts: list[str]) -> list[str]:
         return [text.replace(SECRET, TOKEN) for text in texts]
 

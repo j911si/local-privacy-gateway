@@ -953,8 +953,8 @@ keeps working. Strategies (`PGW_PROXY_SESSION_STRATEGY`):
 | `header` | The `X-PGW-Session` header, else a session for this request only. |
 | `single` | One fixed key for everything. |
 
-A request session restores the placeholders of its own answer and is purged from the vault when
-the request or its stream ends, so a client without a key never sees another client's values.
+A request session is purged from the vault before the request goes upstream. Its answer is restored
+from a copy of the mappings in memory, which ends with the answer, so a client without a key never sees another client's values.
 Its next turn gets new placeholders. Before 0.2.0 all such requests shared one key per process.
 
 The key must match `[A-Za-z0-9._-]{1,64}`; anything else is refused with HTTP 400
@@ -1207,13 +1207,13 @@ number of waiting requests is not limited. The slots do not make detection paral
 timeout to the upstream is 10 s and starts after detection.
 
 The answers in between are slower, because the thread and the event loop share one interpreter and
-a single pattern search over a long text cannot be interrupted. One run each on the development
+a single pattern search over a long text cannot be interrupted. One or two runs each on the development
 machine, with one synthetic text per request and `PGW_PROXY_RESCAN_BUDGET` raised to 900 (with the
 default of 10 s a large body can end in 503 instead):
 
 | Request being checked | Check | Longest `/health` | Longest `/health` with a stream | Longest gap in that stream |
 |---|---|---|---|---|
-| 800 KB | 8 s | 0.12 s | 5.2 s | 0.9 s |
+| 800 KB | 8 s | 0.12 s | 5.2 to 6.7 s | 0.9 s |
 | 4 MB | 38 s | 0.6 s | 35 s | 3.2 s |
 
 Before 0.2.4 `/health` and the stream stood still for the whole check. The stream in the table sent

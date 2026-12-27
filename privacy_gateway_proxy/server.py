@@ -28,7 +28,7 @@ from starlette.routing import Route
 
 from privacy_gateway.audit import RequestAuditLog
 from privacy_gateway.locations import refuse_remote_location
-from privacy_gateway.model import LeakageError
+from privacy_gateway.model import ConfigError, LeakageError
 from privacy_gateway.windows_acl import refuse_if_open, refuse_open_folder
 from privacy_gateway_proxy import audit_trail, tool_policy
 from privacy_gateway_proxy.session_key import is_valid_key, session_key_for
@@ -114,6 +114,8 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     """Build the proxy application for one gateway and one upstream client."""
     check_bind(settings)
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
+    if getattr(gateway, "_vault", None) is not None:
+        raise ConfigError("the vault of this gateway is already open, pass a new gateway")
     sessions: OrderedDict[str, Any] = OrderedDict()
     slots = asyncio.Semaphore(settings.max_concurrent)
     # The only thread that touches gateway sessions, `sessions` and the vault.
@@ -137,8 +139,10 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
-        yield
-        await _stop_worker(worker, gateway)
+        try:
+            yield
+        finally:
+            await _stop_worker(worker, gateway)
 
     app = Starlette(
         routes=[
@@ -159,54 +163,40 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
 
 
 async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args: Any) -> Any:
-    """Run `job` in the worker thread; a cancelled caller still waits until the job has ended.
+    """Run `job` in the worker thread; a cancelled caller still waits until its turn has ended.
 
-    So whatever the caller frees afterwards, its slot or its session, is no longer in use.
+    So the slot it frees afterwards is no longer in use, neither by the job nor in the queue.
     """
-    submitted = worker.submit(job, *args)
-    future = asyncio.wrap_future(submitted)
     cancelled: asyncio.CancelledError | None = None
+
+    def unless_cancelled() -> Any:
+        return job(*args) if cancelled is None else None
+
+    future = asyncio.wrap_future(worker.submit(unless_cancelled))
     while not future.done():
         try:
             await asyncio.wait([future])
         except asyncio.CancelledError as exc:
             cancelled = exc
-            submitted.cancel()  # only a job that has not started
     if cancelled is None:
         return future.result()
-    if not future.cancelled():
-        future.exception()  # else asyncio logs its text, which may quote content
+    future.exception()  # else asyncio logs its text, which may quote content
     raise cancelled
 
 
-def _release_later(worker: ThreadPoolExecutor, release: Callable[[], None]) -> None:
-    """End a request session after its answer, without waiting for the worker."""
-
-    def job() -> None:
-        try:
-            release()
-        except Exception as exc:  # noqa: BLE001 - logged by type only
-            _warn_cleanup(exc)
-
-    try:
-        worker.submit(job)
-    except RuntimeError as exc:  # the worker has already stopped
-        _warn_cleanup(exc)
-
-
-def _warn_cleanup(exc: Exception) -> None:
-    logging.getLogger("privacy_gateway_proxy").warning("cleanup failed: %s", type(exc).__name__)
-
-
 async def _stop_worker(worker: ThreadPoolExecutor, gateway: Any) -> None:
-    """Finish the queued jobs, close the vault in the thread that opened it, end the thread."""
+    """Close the vault in the thread that opened it, after the queued jobs, and end the thread."""
     try:
         closing = asyncio.wrap_future(worker.submit(gateway.close))
-        await asyncio.wait_for(closing, STOP_WAIT_S)
-    except Exception as exc:  # noqa: BLE001 - logged by type only
-        _warn_cleanup(exc)
+        # not cancelled by the timeout: a check that takes longer is still followed by the close
+        done, _ = await asyncio.wait([closing], timeout=STOP_WAIT_S)
+        error = closing.exception() if done else TimeoutError()
     finally:
         worker.shutdown(wait=False)
+    if error is not None:
+        logging.getLogger("privacy_gateway_proxy").warning(
+            "vault not closed at shutdown: %s", type(error).__name__
+        )
 
 
 class RefusalThrottle:
@@ -555,37 +545,18 @@ async def _transformed(
     if key is not None and not is_valid_key(key):
         return _session_refused(gateway, settings, trail, path)
     label = key if key is not None else f"request-{secrets.token_hex(8)}"
-    release = _keep
 
     def check() -> Response | _Checked:
-        nonlocal release
         session, release = _request_session(gateway, sessions, key)
-        result = _check(request, body, settings, gateway, session, label, trail)
-        if isinstance(result, Response):
-            release()
-        return result
+        try:
+            return _check(request, body, settings, gateway, session, label, trail)
+        finally:
+            release()  # the answer is restored from the snapshot, not from the vault
 
-    try:
-        checked = await _in_worker(worker, check)
-        if isinstance(checked, Response):
-            return checked
-    except BaseException:
-        await _in_worker(worker, release)
-        raise
-
-    def end_session() -> None:
-        _release_later(worker, release)
-
-    try:
-        response = await _forward(
-            request, checked, settings, gateway, client, tool_trail, end_session, release_slot
-        )
-    except BaseException:
-        end_session()
-        raise
-    if not isinstance(response, StreamingResponse):
-        end_session()
-    return response
+    checked = await _in_worker(worker, check)
+    if isinstance(checked, Response):
+        return checked
+    return await _forward(request, checked, settings, gateway, client, tool_trail, release_slot)
 
 
 class _Checked(NamedTuple):
@@ -671,10 +642,9 @@ def _check(
         return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
 
     _debug_dump(settings, key, new_body)
-    snapshot = getattr(session, "snapshot", None)
     return _Checked(
-        key, payload, forwarded, snapshot() if snapshot is not None else session, fields,
-        streaming, started, partial(record, **outcome),
+        key, payload, forwarded, session.snapshot(), fields, streaming, started,
+        partial(record, **outcome),
     )
 
 
@@ -685,10 +655,9 @@ async def _forward(
     gateway: Any,
     client: httpx.AsyncClient,
     tool_trail: RequestAuditLog,
-    end_session: Callable[[], None],
     release_slot: Callable[[], None],
 ) -> Response:
-    """Send a checked request and restore its answer; `end_session` ends a stream."""
+    """Send a checked request and restore its answer."""
     path = request.url.path
     key, payload, forwarded, session, fields, streaming, started, record = checked
     include_system = settings.transform_system
@@ -747,16 +716,10 @@ async def _forward(
         if guard.entries:
             tool_trail.write(tool_policy.AUDIT_EVENT, guard.audit_fields(request_id))
 
-    def close_stream() -> None:
-        try:
-            audit_tools()
-        finally:
-            end_session()
-
     if streaming:
         restorer = _stream_restorer_factory(lenient.restore_text, guard)
         return StreamingResponse(
-            _restored_stream(response, restorer, close_stream),
+            _restored_stream(response, restorer, audit_tools),
             status_code=response.status_code,
             headers=headers,
         )

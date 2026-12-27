@@ -303,7 +303,7 @@ class Vault:
         try:
             with self._write_transaction():
                 if not self._session_exists(session_id):
-                    raise VaultError(f"unknown session: {session_id}")
+                    raise VaultError("unknown session")
                 if self._conflicts(session_id, token, value):
                     raise VaultError(f"token already assigned: {token}")
                 before = self.revision(session_id)
@@ -331,7 +331,7 @@ class Vault:
         try:
             with self._write_transaction():
                 if not self._session_exists(session_id):
-                    raise VaultError(f"unknown session: {session_id}")
+                    raise VaultError("unknown session")
                 before = self.revision(session_id)
                 changed = False
                 for token, entry in entries.items():
@@ -403,7 +403,7 @@ class Vault:
     def load(self, session_id: str) -> dict[str, VaultEntry]:
         """Return all decrypted mappings of a session."""
         if not self._session_exists(session_id):
-            raise VaultError(f"unknown session: {session_id}")
+            raise VaultError("unknown session")
         forms: dict[str, list[str]] = {}
         rows = self._conn.execute(
             "SELECT token, ordinal, nonce, ciphertext FROM surface_forms "

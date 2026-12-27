@@ -15,7 +15,7 @@ from privacy_gateway import Gateway
 from privacy_gateway_proxy import server
 from privacy_gateway_proxy.settings import ProxySettings
 
-from ._send import IBAN, UPSTREAM, settled
+from ._send import IBAN, UPSTREAM
 from .test_worker import stored_sessions
 
 TOKEN_RE = re.compile(r"<IBAN_\d{3}>")
@@ -104,7 +104,6 @@ async def _run(
             responses.append(
                 await proxy.post("/v1/messages", content=json.dumps(body), headers=headers or {})
             )
-    await settled(app)
     return responses
 
 
@@ -166,7 +165,6 @@ async def test_a_get_without_a_session_key_leaves_no_session(
         transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8787"
     ) as proxy:
         response = await proxy.get("/v1/models")
-    await settled(app)
 
     assert response.status_code == 200
     assert stored_sessions(gateway) == before

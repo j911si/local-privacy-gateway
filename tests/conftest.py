@@ -15,7 +15,11 @@ from isolation_guard import Guard, GuardPlugin, protected_roots, real_homes
 
 from privacy_gateway import Gateway
 from privacy_gateway.config import Config, load_config
-from privacy_gateway_proxy import server
+
+try:
+    from privacy_gateway_proxy import server
+except ImportError:  # the core alone is installed without the proxy's packages
+    server = None
 
 pytest_plugins = ("pytester",)
 
@@ -93,6 +97,8 @@ def _stop_proxy_workers(monkeypatch: pytest.MonkeyPatch) -> None:
 
     Like the shutdown of the service this closes the vault in the worker thread that opened it.
     """
+    if server is None:
+        return
     running: list[tuple[Any, Any]] = []
     create, close = server.create_app, Gateway.close
 

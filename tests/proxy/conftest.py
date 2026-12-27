@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -25,6 +26,9 @@ class FakeSession:
         self.table = dict(TOKEN_TABLE if table is None else table)
         self.pseudonymize_calls: list[list[str]] = []
         self.restore_calls: list[str] = []
+
+    def snapshot(self) -> Any:
+        return self
 
     def pseudonymize_many(self, texts: list[str]) -> list[str]:
         self.pseudonymize_calls.append(list(texts))

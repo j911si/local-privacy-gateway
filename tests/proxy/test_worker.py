@@ -15,12 +15,12 @@ import pytest
 
 from privacy_gateway import Gateway
 from privacy_gateway import api as core
-from privacy_gateway.model import Leak, LeakageError
+from privacy_gateway.model import ConfigError, Leak, LeakageError, VaultError
 from privacy_gateway.vault import Vault
 from privacy_gateway_proxy import server
 from privacy_gateway_proxy.settings import ProxySettings
 
-from ._send import IBAN, MAIL, UPSTREAM, settled
+from ._send import IBAN, MAIL, UPSTREAM
 
 WAIT_S = 10
 HOLD = "haltepunkt"
@@ -426,36 +426,134 @@ async def test_the_shutdown_finishes_the_cleanup_and_ends_the_worker(
 
 
 @pytest.mark.asyncio
-async def test_a_running_check_does_not_hold_the_shutdown(
+async def test_a_check_that_outlasts_the_shutdown_still_purges_and_closes_the_vault(
     gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold, seen: list[str]
 ) -> None:
     monkeypatch.setattr(server, "STOP_WAIT_S", 0.05)
     app = _app(gateway, Upstream(), tmp_path)
     async with app.router.lifespan_context(app):
-        call = Call(app, _body(f"{HOLD} {MAIL}"), KEY_A)
+        call = Call(app, _body(f"{HOLD} {MAIL}"))
         await hold.reached()
     still_checking = not call.task.done()
+    during = stored_sessions(gateway)
     hold.gate.set()
     await call.done()
-    gateway._vault = None  # its thread has ended, so the fixture cannot close it
+    app.state.worker.shutdown()
 
     assert hold.opened is True
     assert still_checking
+    assert (during, stored_sessions(gateway)) == (1, 0)
+    assert gateway._vault is None
 
 
 @pytest.mark.asyncio
-async def test_a_failed_cleanup_is_logged_by_type_only(
-    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
+async def test_repeated_cancellation_does_not_lose_the_purge(
+    gateway: Gateway, tmp_path: Path, hold: Hold, seen: list[str]
+) -> None:
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path)
+    gone = Call(app, _body(f"{HOLD} {MAIL}"))
+    await hold.reached()
+    behind = [Call(app, _body(f"Konto {IBAN} {i}"), KEY_A) for i in range(3)]
+    for _ in range(20):
+        await asyncio.sleep(0)
+    hold.gate.set()
+    while not gone.task.done():
+        gone.task.cancel()
+        await asyncio.sleep(0)
+    for call in behind:
+        await call.done()
+
+    assert stored_sessions(gateway) == 1  # only the keyed conversation
+    assert len(upstream.sent) == 3 and MAIL not in "".join(upstream.sent)
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_request_in_the_queue_keeps_its_slot_and_is_never_checked(
+    gateway: Gateway, tmp_path: Path, hold: Hold, seen: list[str]
+) -> None:
+    app = _app(gateway, Upstream(), tmp_path, max_concurrent=2, admission_wait_s=0.2)
+    first = Call(app, _body(f"{HOLD} {MAIL}"), KEY_A)
+    await hold.reached()
+    waiting = Call(app, _body("wartend"), KEY_B, query="beta=wartend")
+    for _ in range(20):
+        await asyncio.sleep(0)
+    waiting.task.cancel()
+    third = await Call(app, _body("hallo"), KEY_B).done()
+    hold.gate.set()
+    await first.done()
+    with pytest.raises(asyncio.CancelledError):
+        await waiting.done()
+
+    assert hold.opened is True
+    assert third.status == 503
+    assert not any("wartend" in text for text in seen)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_a_request_session_is_gone_before_the_upstream_gets_the_request(
+    gateway: Gateway, tmp_path: Path, stream: bool
+) -> None:
+    left: list[int] = []
+
+    async def answer(sent: str) -> httpx.Response:
+        left.append(stored_sessions(gateway))
+        token = IBAN_TOKEN.findall(sent)[0]
+        if stream:
+            return httpx.Response(200, content=_delta(token))
+        return httpx.Response(200, json={"content": [{"type": "text", "text": token}]})
+
+    upstream = Upstream()
+    upstream.reply = answer
+    call = await Call(
+        _app(gateway, upstream, tmp_path), _body(f"Konto {IBAN}", stream=stream)
+    ).done()
+
+    assert left == [0]
+    assert call.status == 200 and IBAN in call.text
+
+
+@pytest.mark.asyncio
+async def test_a_stream_the_client_never_reads_leaves_no_session(
+    gateway: Gateway, tmp_path: Path
+) -> None:
+    class Gone(Call):
+        async def _send(self, message: dict) -> None:
+            raise OSError("synthetic")
+
+    app = _app(gateway, Upstream(), tmp_path)
+    call = Gone(app, _body(f"Konto {IBAN}", stream=True))
+    await asyncio.wait([call.task], timeout=WAIT_S)
+
+    assert call.task.exception() is not None
+    assert stored_sessions(gateway) == 0
+
+
+@pytest.mark.asyncio
+async def test_nothing_is_sent_when_the_request_session_cannot_be_purged(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def broken(self: Vault, session_id: str) -> None:
-        raise ValueError(f"synthetic {MAIL}")
+        raise RuntimeError("synthetic")
 
     monkeypatch.setattr(Vault, "purge", broken)
-    app = _app(gateway, Upstream(), tmp_path)
-    call = await Call(app, _body(f"Konto {IBAN}", stream=True)).done()
-    await settled(app)
+    upstream = Upstream()
+    call = Call(_app(gateway, upstream, tmp_path), _body(f"Konto {IBAN}"))
+    with pytest.raises(RuntimeError, match="synthetic"):
+        await call.done()
 
-    assert call.status == 200
-    assert "cleanup failed: ValueError" in caplog.text
-    assert "synthetic" not in caplog.text and MAIL not in caplog.text
+    assert call.status == 500
+    assert upstream.sent == []
+
+
+def test_a_gateway_with_an_open_vault_is_refused(gateway: Gateway, tmp_path: Path) -> None:
+    assert gateway.vault.list_sessions() == []
+    with pytest.raises(ConfigError, match="vault"):
+        _app(gateway, Upstream(), tmp_path)
+
+
+def test_an_unknown_session_is_not_named_in_the_error(gateway: Gateway) -> None:
+    with pytest.raises(VaultError) as caught:
+        gateway.vault.load("synthetic-session-id")
+    assert "synthetic-session-id" not in str(caught.value)
