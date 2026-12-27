@@ -64,3 +64,7 @@ jobs:
         run: ./scripts/install_and_smoke_test.sh pypi/*.whl "${VERSION#v}"
       - name: Install by name as a user does
         run: ./scripts/install_and_smoke_test.sh "privacy-gateway==${VERSION#v}" "${VERSION#v}"
+      # signed by PyPI's trusted publisher: this repository, its release workflow and the tagged commit
+      - name: Published files come from the release workflow at the tagged commit
+        if: runner.os == 'Linux'
+        run: ./scripts/check_provenance.sh "$VERSION" pypi/*.whl pypi/*.tar.gz

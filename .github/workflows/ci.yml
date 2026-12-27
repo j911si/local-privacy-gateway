@@ -4,20 +4,23 @@ on:
   push:
     branches: [main, ci-acceleration] # shortcut: remove ci-acceleration before merging
   pull_request:
+  schedule:
+    - cron: "17 4 * * 1" # the runner images and Windows itself change without a commit
 
 permissions:
   contents: read
+
+# A new push to a pull request replaces the run before it. Every commit on main keeps its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 
 env:
   UV_LOCKED: "1"
 
 jobs:
-  test:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
+  quick:
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -27,19 +30,41 @@ jobs:
           python-version: "3.12"
       - run: uv sync --group proxy
       - run: uv run ruff check .
-      # first on its own: a broken permission check shows within a minute
-      - if: runner.os == 'Windows'
-        run: uv run pytest -q -rs tests/unit/test_windows_acl.py tests/unit/test_locations.py tests/integration/test_no_network.py
-      - run: uv run pytest -q -rs --junitxml=junit.xml
+      - run: ./scripts/check_hygiene.sh
+
+  # All tests in three parts on machines of their own, so timing and permission tests never share
+  # one. "rest" is everything the other two do not name: a new test file cannot be left out.
+  part:
+    needs: quick
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+        part: [proxy, values, rest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv sync --group proxy
+      - run: ./scripts/test_part.sh ${{ matrix.part }} -q -rs --junitxml=junit.xml
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: junit-${{ matrix.os }}
+          name: junit-${{ matrix.os }}-${{ matrix.part }}
           path: junit.xml
+          overwrite: true # by "re-run failed jobs"
 
   # The same checks as an account without administrator rights, with the Guest account renamed as
   # on a German Windows. Tests skipped here for a missing right have to run in the job above.
   windows-standard-user:
+    needs: quick
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -53,16 +78,10 @@ jobs:
         shell: pwsh
         run: ./scripts/test_as_standard_user.ps1
 
-  # Built in a checkout in which no test has run, then installed and used on every system.
-  package:
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest, windows-latest]
-    defaults:
-      run:
-        shell: bash
+  # Umlauts and file contents in a system that does not use UTF-8
+  german-latin1:
+    needs: quick
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -70,8 +89,42 @@ jobs:
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
-      - run: uv build --no-sources --build-constraints build-constraints.txt --require-hashes
-      # on Windows git checks out CRLF, the released files are built on Linux
-      - if: runner.os != 'Windows'
-        run: uv run --no-project python -I scripts/verify_dist.py dist
-      - run: ./scripts/install_and_smoke_test.sh dist/*.whl "$(uv version --short)"
+      - run: uv sync --group proxy
+      - run: |
+          mkdir "$RUNNER_TEMP/locale"
+          localedef -i de_DE -f ISO-8859-1 "$RUNNER_TEMP/locale/de_DE.ISO-8859-1"
+          export LOCPATH="$RUNNER_TEMP/locale" LC_ALL=de_DE.ISO-8859-1 PYTHONCOERCECLOCALE=0 PYTHONUTF8=0
+          test "$(uv run python -c 'import sys; print(sys.stdout.encoding.lower())')" = iso8859-1
+          uv run pytest -q -rs tests/integration tests/unit/test_vault.py tests/unit/test_locations.py
+
+  # The release calls the same file. Its run on main is the acceptance of the packages before a tag.
+  packages:
+    needs: quick
+    uses: ./.github/workflows/packages.yml
+
+  # Branch protection requires these three names. Red unless every job above has succeeded: a
+  # skipped, cancelled or missing one is not a pass.
+  test:
+    if: always()
+    needs: [quick, part, windows-standard-user, german-latin1, packages]
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: junit-${{ matrix.os }}-*
+          path: results
+      - run: python3 -I scripts/test_summary.py results | tee -a "$GITHUB_STEP_SUMMARY"
+      - if: always()
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: |
+          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$NEEDS"
+          jq -e 'length == 5 and all(.[]; .result == "success")' <<< "$NEEDS"
+          test "$(ls results | wc -l)" -eq 3
