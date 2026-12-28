@@ -14,7 +14,7 @@ from privacy_gateway.model import PrivacyGatewayError
 
 DEFAULT_LABEL = "com.privacy-gateway.proxy"
 DEFAULT_LOG_DIR = Path.home() / "Library" / "Logs" / "privacy-gateway"
-EXIT_TIMEOUT_S = 60  # launchd kills after 20 s by default; the proxy needs up to 40 s
+EXIT_TIMEOUT_S = 60  # launchd kills after 20 s by default; the proxy reports what is open after 40 s
 
 
 class LaunchdError(PrivacyGatewayError):

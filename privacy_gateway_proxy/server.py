@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote
 
-import anyio
+import anyio.lowlevel
 import httpx
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -164,7 +164,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
                 worker,
             )
         except BaseException:
-            held.add(line.write_missing, short_path(_normal_path(request) or "-"), started)
+            held.add(line.write_missing, short_path(request.scope["path"]), started)
             raise
         finally:
             _held.reset(token)
@@ -241,7 +241,9 @@ class _CountedRequests:
         self._work = work
 
     async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
-        if scope["type"] != "http" or scope["path"] == "/health":
+        # as the route: any other method on /health is an ordinary request
+        health = scope["type"] == "http" and scope["path"] == "/health"
+        if scope["type"] != "http" or (health and scope["method"] in ("GET", "HEAD")):
             await self._app(scope, receive, send)
             return
         if self._work.stopping:
@@ -263,6 +265,7 @@ class _RequestLine:
     def __init__(self, trail: RequestAuditLog) -> None:
         self._trail = trail
         self.key = "-"
+        self.streaming = False
         self.tried = False
 
     def write(self, event: str, fields: dict[str, object]) -> None:
@@ -272,7 +275,7 @@ class _RequestLine:
     def write_missing(self, path: str, started: float) -> None:
         """The line of a request that was cancelled or failed before it had one."""
         if not self.tried:
-            _record(self, self.key, path, False, started, "error", "ok", [], None)
+            _record(self, self.key, path, self.streaming, started, "error", "ok", [], None)
 
 
 class _HeldAudit:
@@ -328,6 +331,8 @@ class _HeldAudit:
             raise cancelled
         if failed:
             raise RuntimeError("audit line not written")
+        # a cancellation the shield kept away: nothing more is sent
+        await anyio.lowlevel.checkpoint_if_cancelled()
 
 
 # set while the event loop handles a request; a job in the worker thread does not see it
@@ -363,9 +368,13 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
             await asyncio.wait([future])
         except asyncio.CancelledError as exc:
             cancelled = exc
-    if cancelled is not None:
-        raise cancelled
     result, error = future.result()
+    if cancelled is not None:
+        if error is not None:  # nobody else sees it, and it may be an audit line not written
+            logging.getLogger("privacy_gateway_proxy").warning(
+                "check of a cancelled request failed: %s", error
+            )
+        raise cancelled
     if error is not None:
         raise RuntimeError(f"check failed: {error}")
     return result
@@ -381,27 +390,27 @@ async def _stop_worker(
     """
 
     def close() -> str | None:
+        left = None
         try:
-            try:
-                _purge_left(gateway, sessions)
-            finally:
-                gateway.close()
+            _purge_left(gateway, sessions)
         except Exception as exc:  # noqa: BLE001 - by code only, its text may quote content
-            return error_code(exc)
+            left = f"{len(sessions.unpurged)} sessions not purged at shutdown: {error_code(exc)}"
+        try:
+            gateway.close()
+        except Exception as exc:  # noqa: BLE001 - by code only, its text may quote content
+            return f"vault not closed at shutdown: {error_code(exc)}"
         work.closed = True
         work.settle()
-        return None
+        return left
 
     loop = asyncio.get_running_loop()
     deadline = loop.time() + STOP_WAIT_S
     closing = asyncio.wrap_future(worker.submit(close))
     worker.shutdown(wait=False)  # queued jobs still run, new ones are refused
     done, _ = await asyncio.wait([closing], timeout=STOP_WAIT_S)
-    error = closing.result() if done else "still checking"
+    error = closing.result() if done else "vault not closed at shutdown: still checking"
     if error is not None:
-        logging.getLogger("privacy_gateway_proxy").warning(
-            "vault not closed at shutdown: %s", error
-        )
+        logging.getLogger("privacy_gateway_proxy").warning("%s", error)
     while work.requests and loop.time() < deadline:
         await asyncio.sleep(0.05)
     if work.requests:
@@ -762,7 +771,7 @@ async def _transformed(
     if key is not None and not is_valid_key(key):
         return _session_refused(gateway, settings, trail, path)
     label = key if key is not None else f"request-{secrets.token_hex(8)}"
-    trail.key = label
+    trail.key, trail.streaming = label, body.get("stream") is True
 
     def check() -> Response | _Checked:
         session, release = _request_session(gateway, sessions, key)

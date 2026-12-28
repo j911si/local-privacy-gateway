@@ -1291,6 +1291,7 @@ async def test_a_closed_stream_waits_for_its_audit_lines_without_spinning(
 
     assert waiting
     assert turns < 5
+    assert IBAN not in call.text  # the client had left before the piece was sent
     assert [line["event"] for line in _core_lines(gateway)].count("restore") == 2
 
 
@@ -1339,6 +1340,80 @@ async def test_a_request_that_ends_without_a_line_gets_one(
         assert paths == ["/v1/messages", "/v1/messages/count_tokens", "/v1/messages"]
     else:
         assert len(lines) == 1
+
+
+@pytest.mark.asyncio
+async def test_the_line_of_a_cancelled_request_names_the_stream_it_asked_for(
+    gateway: Gateway, tmp_path: Path, hold: Hold, seen: list[str]
+) -> None:
+    app = _app(gateway, Upstream(), tmp_path)
+    call = Call(app, _body(HOLD, stream=True), KEY_A)
+    await hold.reached()
+    call.task.cancel()
+    await asyncio.sleep(0.05)
+    hold.gate.set()
+    await asyncio.wait([call.task], timeout=WAIT_S)
+
+    assert [(e["verdict"], e["streaming"]) for e in entries(tmp_path / "audit")] == [("error", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_request_whose_address_cannot_be_parsed_gets_a_line(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(request: Any) -> None:
+        raise ValueError("synthetic")
+
+    monkeypatch.setattr(server, "_normal_path", broken)
+    with pytest.raises(ValueError, match="synthetic"):
+        await Call(_app(gateway, Upstream(), tmp_path), _body("hallo"), KEY_A).done()
+
+    lines = entries(tmp_path / "audit")
+    assert [(line["verdict"], line["path"]) for line in lines] == [("error", "/v1/messages")]
+
+
+@pytest.mark.asyncio
+async def test_an_audit_line_the_checking_thread_cannot_write_is_reported_after_a_cancellation(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = _app(gateway, Upstream(), tmp_path)
+
+    def broken(path: Path) -> None:
+        if threading.current_thread().name.startswith("pgw-worker"):
+            hold.block()
+            raise OSError(f"synthetic {MAIL}")
+
+    monkeypatch.setattr(audit_module, "refuse_remote_location", broken)
+    call = Call(app, _body("Frau Schneider"), KEY_A, query="beta=Schneider")
+    await hold.reached()
+    call.task.cancel()
+    await asyncio.sleep(0.05)
+    hold.gate.set()
+    await asyncio.wait([call.task], timeout=WAIT_S)
+
+    assert call.task.cancelled()
+    assert "check of a cancelled request failed: OSError" in caplog.text
+    assert "synthetic" not in caplog.text and MAIL not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_purge_at_shutdown_is_named_and_frees_the_gateway(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    def locked(*args: Any) -> None:
+        raise sqlite3.OperationalError("synthetic")
+
+    app = _app(gateway, Upstream(), tmp_path)
+    async with app.router.lifespan_context(app):
+        await Call(app, _body("hallo"), KEY_A).done()
+        app.state.sessions.unpurged.append("synthetic-id")
+        monkeypatch.setattr(Vault, "purge", locked)
+
+    assert "1 sessions not purged at shutdown: OperationalError" in caplog.text
+    assert "vault not closed" not in caplog.text and "synthetic" not in caplog.text
+    assert not gateway._served
 
 
 @pytest.mark.asyncio
@@ -1492,6 +1567,7 @@ async def test_a_running_stream_keeps_the_gateway_until_its_last_audit_line(
     await _logged(caplog, "shutdown: still open: 1 requests, 0 audit writes")
     taken = gateway._served and not stopping.done()
     late = await Call(app, _body("hallo"), KEY_B).done()
+    posted = await Call(app, _body("hallo"), KEY_B, path="/health").done()
     health = await Call(app, None, method="GET", path="/health").done()
     pieces.put_nowait(_delta("zwei <IBAN_001> "))
     pieces.put_nowait(None)
@@ -1500,7 +1576,7 @@ async def test_a_running_stream_keeps_the_gateway_until_its_last_audit_line(
 
     assert taken and not gateway._served
     assert IBAN in call.text
-    assert (late.status, health.status) == (503, 200)
+    assert (late.status, posted.status, health.status) == (503, 503, 200)
     assert "refused 503 on /v1/messages" in caplog.text
 
 

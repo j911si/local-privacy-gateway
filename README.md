@@ -1184,7 +1184,7 @@ Limits of this setup:
 | 502 | `privacy_gateway_upstream` | The upstream connection failed. |
 | 499 | `privacy_gateway_disconnected` | The client closed the connection before the upstream call. Nothing is sent upstream. |
 | 503 | `privacy_gateway_timeout` | The rescan of the body exceeded `PGW_PROXY_RESCAN_BUDGET`. Nothing is sent upstream. |
-| 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Nothing is sent upstream. |
+| 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Also, without that header, for a new request while the proxy shuts down. Nothing is sent upstream. |
 
 Upstream status codes and error bodies are passed through unchanged.
 
@@ -1234,8 +1234,8 @@ line is tried once, the answer is held back and the service log gets the number 
 
 After SIGTERM the proxy takes no new connections. Running requests get 30 s, then they are
 cancelled; they still wait for their audit lines. For up to 10 s more the proxy closes the vault and
-waits for what is left, then the service log names the number of open requests and unconfirmed audit
-writes. The process ends when these writes are done. On a disk that hangs for good it does not end by
+waits for what is left, then the service log names the number of open requests and of audit writes in
+the queue. A write of the thread that checks shows there only as an open request. The process ends when these writes are done. On a disk that hangs for good it does not end by
 itself, and what your service manager then kills has no audit line. The same holds for a crash or a
 power failure: a line counts as written when the operating system has accepted it. Give the service
 manager more than 40 s; systemd waits 90 s by default, and `install-launchd` sets 60 s. A launchd job
