@@ -183,11 +183,12 @@ class Vault:
 
     def create_session(self, doc_sha256: str, config_hash: str) -> str:
         session_id = uuid4().hex
-        self._conn.execute(
-            "INSERT INTO sessions (id, created_at, doc_sha256, config_hash) VALUES (?, ?, ?, ?)",
-            (session_id, datetime.now(UTC).isoformat(), doc_sha256, config_hash),
-        )
-        self._conn.commit()
+        with self._write_transaction():
+            self._conn.execute(
+                "INSERT INTO sessions (id, created_at, doc_sha256, config_hash) "
+                "VALUES (?, ?, ?, ?)",
+                (session_id, datetime.now(UTC).isoformat(), doc_sha256, config_hash),
+            )
         return session_id
 
     def find_session(self, external_key: str) -> str | None:
@@ -499,10 +500,10 @@ class Vault:
         self._conn.execute("BEGIN IMMEDIATE")
         try:
             yield
+            self._conn.commit()
         except BaseException:
             self._conn.rollback()
             raise
-        self._conn.commit()
 
     def _migrate(self) -> None:
         columns = {row[1] for row in self._conn.execute("PRAGMA table_info(sessions)").fetchall()}
