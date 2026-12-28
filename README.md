@@ -1557,18 +1557,23 @@ Supporting properties:
   file as the output. `2<>file` on a file that is neither input nor output is written over by messages
   of `pseudonymize` and `restore`.
 - **Dropped messages.** If standard error is a file, the message about a wrong call can be missing, for
-  example with `pgw pseudonymize in.txt --report log 2>>log`, where `log` could be an input. Exit code 2
+  example with `pgw pseudonymize in.txt --report log 2>>log`, where `log` could be an input. The same
+  goes for errors when `pgw` may not look at the input and cannot compare the two. The exit code
   remains.
 - **Replacing files.** `--out` and `--session-file` are replaced in place, so that permissions and links
-  stay. `pgw` secures the space first, but if the process is killed or the computer stops in between,
-  an old file can end with a part of the new content, or hold a mixture of both. On copy-on-write or
+  stay. `pgw` secures the space first, but if the process is killed, the computer stops or a write
+  fails during the replacement, an old file can end with a part of the new content, or hold a mixture
+  of both. For pipes and devices no space can be secured; if writing the session id there fails,
+  `--out` is already replaced. On copy-on-write or
   compressing file systems, and for files with holes, the disk can still fill up during the
   replacement. After an error an empty session file can stay, for example behind a dangling link.
+- **Audit log.** The check against input and outputs does not cover `2>>` on the audit log, which puts
+  the session id there, nor a path through a folder that does not exist yet (`later/../in.txt`).
 - **`pgw` inside a Python program.** If the program replaces the standard streams, the checks of
   redirected files do not always apply.
 - **Damaged vault data.** Not every damage is detected: unexpected but valid JSON is accepted, damaged
   session data can appear in `vault list` or an error message, and a damaged revision number ends in a
-  traceback.
+  traceback. A traceback is not held back: with `2<>file` it writes over that file.
 - **Python 3.12.0 on Windows** can refuse files on FAT32 or exFAT drives. Use 3.12.1 or later.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.

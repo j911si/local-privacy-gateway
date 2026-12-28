@@ -39,7 +39,8 @@ All notable changes to this project are documented in this file. The format foll
   nothing if another file or pipe has taken its place.
 - With standard error closed (`2>&-`), the session id of `pgw pseudonymize` no longer goes to standard
   output.
-- Input that is not UTF-8 ends `pgw` with an error message instead of a traceback.
+- Input that is not UTF-8 ends `pgw` with an error message instead of a traceback; with standard error
+  closed there is only the exit code.
 - A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
   with an error message instead of a traceback.
 

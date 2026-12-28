@@ -186,7 +186,8 @@ def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[i
             try:
                 yield handle
             except BaseException:
-                if stat.S_ISREG(opened.st_mode) and os.fstat(descriptor).st_size > opened.st_size:
+                # only what was added here: if it does not end at our position, another program wrote too
+                if stat.S_ISREG(opened.st_mode) and opened.st_size < os.fstat(descriptor).st_size == handle.tell():
                     handle.truncate(opened.st_size)
                 raise
     except BaseException:
@@ -477,7 +478,8 @@ def _run(args: argparse.Namespace) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except (OSError, UnicodeDecodeError) as exc:
-        print(f"error: {exc}", file=sys.stderr)
+        if sys.stderr is not None or isinstance(exc, OSError):  # else print would use standard output
+            print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:
         # the message can quote a stored value

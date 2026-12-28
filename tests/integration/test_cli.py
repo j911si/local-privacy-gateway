@@ -609,6 +609,42 @@ def test_neither_output_is_replaced_when_the_disk_is_full(
     assert left == (["before", "old"] if existing else [])
 
 
+@pytest.mark.posix_only
+@pytest.mark.parametrize("old", ["x" * 100, "old"])
+def test_what_another_program_appends_meanwhile_survives_an_error(
+    gateway_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, old: str
+) -> None:
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+    source, session = tmp_path / "in.txt", tmp_path / "sid"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    session.write_text(old, encoding="utf-8")
+
+    def fails(*args: object) -> None:
+        with session.open("a", encoding="utf-8") as handle:
+            handle.write("from another program")
+        raise BrokenPipeError(errno.EPIPE, "synthetic")
+
+    monkeypatch.setattr("privacy_gateway.cli._write_output", fails)
+    assert main(["pseudonymize", str(source), "--session-file", str(session)]) == 1
+    left = session.read_text(encoding="utf-8")
+    assert left.startswith(old) and left.endswith("from another program")
+
+
+@pytest.mark.posix_only
+def test_input_that_is_no_utf8_gets_no_message_with_standard_error_closed(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_bytes(b"no UTF-8: \xff")
+    result = subprocess.run(
+        ["sh", "-c", 'exec "$0" -m privacy_gateway.cli validate "$1" >>"$1" 2>&-', sys.executable, str(source)],
+        env={**os.environ, **gateway_env}, check=False,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert source.read_bytes() == b"no UTF-8: \xff"
+
+
 def test_a_replaced_file_keeps_its_identity_and_nothing_of_a_longer_content(tmp_path: Path) -> None:
     saved = tmp_path / "saved.txt"
     saved.write_text("before", encoding="utf-8")
