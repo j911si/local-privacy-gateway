@@ -22,8 +22,8 @@ All notable changes to this project are documented in this file. The format foll
   checks.
 - If the disk hangs for good, requests wait without a limit in time, number or memory, and the proxy
   does not end by itself. The README describes this as a [known limit](README.md#known-limits).
-- After a write that ended in the middle of an audit line, the next line in that file starts on a
-  new one. Before, both were unreadable.
+- After a write that ended in the middle of an audit line, the next line starts on a new one if the
+  log is a regular file. The README names an exception on Windows. Before, both were unreadable.
 - A request that is cancelled or fails before it has a line in the request log gets one with
   `verdict: error`.
 - After SIGTERM running answers have 30 s, then they are cancelled. Before, the proxy waited for them

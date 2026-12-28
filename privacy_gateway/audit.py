@@ -129,29 +129,33 @@ class AuditLog:
 
 def _append_to(path: Path, lines: str, flags: int = 0) -> None:
     """Append complete lines, on a new line if a failed write left a piece of one."""
-    flags |= os.O_CREAT | os.O_APPEND
-    # a pipe opened for reading too would swallow lines nobody reads
-    readable = path.is_file() or not path.exists()
-    try:
-        descriptor = os.open(path, flags | (os.O_RDWR if readable else os.O_WRONLY), 0o600)
-    except PermissionError:
-        if not readable:
-            raise
-        readable = False  # an own file that may only be written
-        descriptor = os.open(path, flags | os.O_WRONLY, 0o600)
+    descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | flags, 0o600)
     if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
         os.fchmod(descriptor, 0o600)
     with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
         refuse_if_open(descriptor, path)
-        if readable and stat.S_ISREG(os.fstat(descriptor).st_mode):
+        if stat.S_ISREG(os.fstat(descriptor).st_mode):
             if fcntl is not None:
                 # held until the file is closed: no other process writes after the check
                 fcntl.flock(descriptor, fcntl.LOCK_EX)
-            if os.lseek(descriptor, 0, os.SEEK_END):
-                os.lseek(descriptor, -1, os.SEEK_END)
-                if os.read(descriptor, 1) != b"\n":
-                    lines = "\n" + lines
+            if not _ends_a_line(path, os.fstat(descriptor)):
+                lines = "\n" + lines
         handle.write(lines)
+
+
+def _ends_a_line(path: Path, log: os.stat_result) -> bool:
+    """Whether the open log is empty or ends a line; False when unsure, an empty line does no harm."""
+    if not log.st_size:
+        return True
+    try:
+        # not blocking, in case a pipe has taken the place of the file
+        with open(path, "rb", opener=lambda name, mode: os.open(name, mode | getattr(os, "O_NONBLOCK", 0))) as handle:
+            if not os.path.samestat(os.fstat(handle.fileno()), log):
+                return False
+            handle.seek(-1, os.SEEK_END)
+            return handle.read(1) == b"\n"
+    except OSError:
+        return False
 
 
 def error_code(exc: BaseException) -> str:

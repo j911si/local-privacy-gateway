@@ -299,9 +299,23 @@ def test_a_line_waits_for_another_process_and_starts_after_its_unfinished_one(tm
 @pytest.mark.posix_only
 def test_a_log_that_may_only_be_written_still_gets_its_line(tmp_path: Path) -> None:
     path = tmp_path / "audit.jsonl"
-    path.touch(0o200)
+    path.write_text('{"cut', encoding="utf-8")
+    path.chmod(0o200)
     AuditLog(path).vault_purge(1)
-    assert len(_read(path)) == 1
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["sessions"] == 1
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("other", ["missing", "file", "pipe"])
+def test_a_log_whose_end_cannot_be_read_gets_a_new_line(tmp_path: Path, other: str) -> None:
+    log, path = tmp_path / "log", tmp_path / other
+    log.write_text("x\n", encoding="utf-8")
+    if other == "file":
+        path.write_text("x\n", encoding="utf-8")
+    elif other == "pipe":
+        os.mkfifo(path)
+    assert audit._ends_a_line(log, os.stat(log))
+    assert not audit._ends_a_line(path, os.stat(log))
 
 
 @pytest.mark.posix_only
