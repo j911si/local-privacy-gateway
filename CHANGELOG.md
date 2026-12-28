@@ -41,12 +41,23 @@ All notable changes to this project are documented in this file. The format foll
 - `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through
   another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
   `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
-  extended the original. If standard error goes into one of these files, `pgw` ends with a
-  non-zero exit code and no message, also after a wrong option or command. If that shows only at the
-  end, the messages are dropped. Standard output and standard error may still share another file.
-  With standard error in a file, messages arrive there when `pgw` ends, or before it waits for the reader of a named pipe given as `--session-file`.
-  A shell redirection such as `> file` empties the file before `pgw` starts, so `pgw` cannot
-  protect it.
+  extended the original. Standard output and standard error may still share another file.
+- The two commands also refuse to run when standard error goes into the input or a named output:
+  exit code 1 and no message. If that shows only at the end, the messages are dropped and the exit
+  code stays as it is.
+- With standard error in a file, messages of every `pgw` command arrive there when it ends, or before
+  it waits for the reader of a named pipe given as `--session-file`. The message about a wrong call
+  is dropped (exit code 2 stays) if it would overwrite bytes the file already has, for example with
+  `2<>file`. Other errors of `validate`, `classes` and `vault` follow this rule too, and those of `validate`
+  never go into its input. A file opened with `2>>file` gets the message about a wrong call, with one
+  exception: for `pseudonymize`, `restore` and an unknown command it is dropped if that file may be
+  the input, because it is standard input or a word of the call names it. After a wrong call of
+  `validate`, `2>>file` on its own input appends the message there. Windows does not
+  tell `pgw` whether a file was opened for appending; there the position in the file decides alone.
+- `--out` and `--session-file` ending in a path separator (`file.txt/`, `file.txt/.`) are refused with
+  exit code 2. Before, `file.txt` was replaced.
+- `pgw pseudonymize` and `pgw restore` refuse an audit log (`audit.path`) that is the input or an
+  output. Before, audit lines were appended to the input.
 
 ### Fixed
 - The proxy checks the query string again after the body, with the values the body contains. Before,
@@ -58,11 +69,18 @@ All notable changes to this project are documented in this file. The format foll
 - The proxy closes the upstream answer when the client left before the first byte was sent.
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.
+- A full disk no longer costs the old content of `--out` or `--session-file`. What the new content
+  needs beyond the size of the old one is written behind it and synced for both files before one of
+  them is replaced, and cut off again after an error. The README names the
+  [limits](README.md#known-limits).
 - `--session-file` and `--out` on the same file are refused; the session id replaced the output. A
   `--session-file` that cannot be opened is noticed before an existing `--out` file is replaced,
-  unless it is a named pipe. A pipe is opened after the output is written and gets nothing if
-  another file or pipe has taken its place.
-- With standard error closed (`2>&-`), the session id no longer goes to standard output.
+  also a named pipe without write permission. A pipe is opened after the output is written and gets
+  nothing if another file or pipe has taken its place.
+- With standard error closed (`2>&-`), the session id of `pgw pseudonymize` no longer goes to standard
+  output.
+- Input that is not UTF-8 ends `pgw` with an error message instead of a traceback; with standard error
+  closed there is only the exit code.
 - A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
   with an error message instead of a traceback.
 

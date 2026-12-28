@@ -21,6 +21,11 @@ from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import LeakageError, PrivacyGatewayError, SummaryReport
 from privacy_gateway.windows_acl import refuse_if_open
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 EXIT_OK = 0
 EXIT_ERROR = 1
 EXIT_FAIL_CLOSED = 2
@@ -62,8 +67,19 @@ def _stat(path: str | Path) -> os.stat_result | None:
         return None
 
 
-def _refuse_overwriting(args: argparse.Namespace) -> None:
-    """Raise when an output is the input or the other output, through links too.
+def _same_file(
+    first: os.stat_result | None, first_path: str | Path | None,
+    second: os.stat_result | None, second_path: str | Path | None,
+) -> bool:  # fmt: skip
+    if first is not None and second is not None:
+        return os.path.samestat(first, second)
+    return None not in (first_path, second_path) and os.path.realpath(first_path) == os.path.realpath(second_path)
+
+
+def _refuse_overwriting(args: argparse.Namespace, audit: Path | None = None) -> None:
+    """Raise when an output is the input or the other output, or one of them the audit log.
+
+    Links are followed.
 
     Called before any work and again before the first write, because a path can change until then.
     """
@@ -77,12 +93,16 @@ def _refuse_overwriting(args: argparse.Namespace) -> None:
     for option, existing in ((first_name, first), ("--session-file", second)):
         if source is not None and existing is not None and os.path.samestat(source, existing):
             raise PrivacyGatewayError(f"{option} is the input file, choose another file")
-    if first is not None and second is not None:
-        same = os.path.samestat(first, second)
-    else:
-        same = None not in (out, session_file) and os.path.realpath(out) == os.path.realpath(session_file)
-    if same:
+    if _same_file(first, out, second, session_file):
         raise PrivacyGatewayError(f"--session-file is the file behind {first_name}, choose another file")
+    if audit is None:
+        return
+    log, file = _stat(audit), None if args.file == "-" else args.file
+    for name, existing, path in (
+        ("the input", source, file), (first_name, first, out), ("--session-file", second, session_file)
+    ):  # fmt: skip
+        if _same_file(existing, path, log, audit):
+            raise PrivacyGatewayError(f"{name} is the audit log, choose another file")
 
 
 class _HeldMessages(io.StringIO):
@@ -103,10 +123,24 @@ class _HeldMessages(io.StringIO):
 
 def _messages_hit(args: argparse.Namespace) -> bool:
     """Whether standard error goes into the input or a named output, where a message does harm."""
-    named = [args.out, getattr(args, "session_file", None)]
-    if args.file != "-":
-        named.append(args.file)
-    return _errors_go_to([path for path in named if path is not None], args.file == "-")
+    source = getattr(args, "file", None)
+    named = [getattr(args, "out", None), getattr(args, "session_file", None), source]
+    return _errors_go_to([path for path in named if path not in (None, "-")], source == "-")
+
+
+def _would_overwrite(stream: TextIO | None) -> bool:
+    """Whether a message replaces bytes the file already has; True when unsure."""
+    try:
+        found = _redirected_file(stream)
+        if found is None:
+            return False
+        descriptor = stream.fileno()
+        # shortcut: Windows cannot tell `>>`, a file not positioned at its end gets no message there
+        if fcntl is not None and fcntl.fcntl(descriptor, fcntl.F_GETFL) & os.O_APPEND:
+            return False
+        return os.lseek(descriptor, 0, os.SEEK_CUR) < found.st_size
+    except OSError:
+        return True
 
 
 def _errors_go_to(paths: Sequence[str | Path], stdin: bool) -> bool:
@@ -122,7 +156,7 @@ def _errors_go_to(paths: Sequence[str | Path], stdin: bool) -> bool:
         return True
     for path in paths:
         try:
-            if os.path.samestat(errors, os.stat(path)):
+            if os.path.samestat(errors, os.stat(Path(path))):
                 return True
         except ValueError:  # a NUL byte names no file
             continue
@@ -133,10 +167,10 @@ def _errors_go_to(paths: Sequence[str | Path], stdin: bool) -> bool:
 
 
 @contextmanager
-def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[TextIO]:
+def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[io.FileIO]:
     """Open `target` for writing with its content intact, unless it is a `protected` file.
 
-    A file created here is removed again when an error leaves it empty.
+    An error cuts off what was added to a file, and removes a file created here if that empties it.
     """
     try:
         descriptor, created = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), True
@@ -144,11 +178,18 @@ def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[T
         descriptor, created = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600), False
     opened = os.fstat(descriptor)
     try:
-        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+        # unbuffered, because closing a buffered file writes again what did not fit
+        with os.fdopen(descriptor, "wb", buffering=0) as handle:
             refuse_if_open(descriptor, target)
             if any(other is not None and os.path.samestat(opened, other) for other in protected):
                 raise PrivacyGatewayError("the input, --out and --session-file must be different files")
-            yield handle
+            try:
+                yield handle
+            except BaseException:
+                # only what was added here: if it does not end at our position, another program wrote too
+                if stat.S_ISREG(opened.st_mode) and opened.st_size < os.fstat(descriptor).st_size == handle.tell():
+                    handle.truncate(opened.st_size)
+                raise
     except BaseException:
         if created:
             left = _stat(target)
@@ -157,15 +198,35 @@ def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[T
         raise
 
 
-def _replace_content(handle: TextIO, text: str) -> None:
-    if stat.S_ISREG(os.fstat(handle.fileno()).st_mode):
+def _write_all(handle: io.FileIO, data: bytes) -> None:
+    rest = memoryview(data)
+    while rest:
+        rest = rest[handle.write(rest) :]
+
+
+def _secure_space(handle: io.FileIO, data: bytes) -> None:
+    """Write what exceeds the old content behind it, so a full disk shows before that is replaced."""
+    info = os.fstat(handle.fileno())
+    if stat.S_ISREG(info.st_mode) and len(data) > info.st_size:
+        handle.seek(info.st_size)
+        _write_all(handle, data[info.st_size :])
+        os.fsync(handle.fileno())
+
+
+def _replace_content(handle: io.FileIO, data: bytes) -> None:
+    regular = stat.S_ISREG(os.fstat(handle.fileno()).st_mode)
+    if regular:
+        handle.seek(0)
+    _write_all(handle, data)
+    if regular:
         handle.truncate()
-    handle.write(text)
 
 
 def _write_private(target: Path, text: str, *protected: os.stat_result | None) -> None:
+    data = text.encode()
     with _open_private(target, *protected) as handle:
-        _replace_content(handle, text)
+        _secure_space(handle, data)
+        _replace_content(handle, data)
 
 
 def _write_output(
@@ -207,6 +268,7 @@ def _write_report(report_format: str | None, report: SummaryReport) -> None:
 def _pseudonymize(args: argparse.Namespace) -> int:
     text, endings, source = _read_input(args.file)
     with Gateway(args.config) as gateway:
+        _refuse_overwriting(args, gateway.config.audit.path)
         try:
             if args.session_key is None:
                 result = gateway.pseudonymize(text)
@@ -222,21 +284,25 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 file=sys.stderr,
             )
             return EXIT_FAIL_CLOSED
-        _refuse_overwriting(args)
+        _refuse_overwriting(args, gateway.config.audit.path)
         # opened before the output is replaced, so an unusable session file costs nothing; a named
         # pipe only afterwards, because opening it waits for a reader who may want the output first
         existing = None if args.session_file is None else _stat(args.session_file)
         pipe = existing is not None and stat.S_ISFIFO(existing.st_mode)
+        if pipe and not os.access(args.session_file, os.W_OK):
+            raise PermissionError(errno.EACCES, "the named pipe is not writable", str(args.session_file))
         early = args.session_file is not None and not pipe
         id_file = _open_private(args.session_file, source) if early else nullcontext()
         with id_file as handle:
             held = None if handle is None else os.fstat(handle.fileno())
+            if handle is not None:
+                _secure_space(handle, session_id.encode())
             _write_output(args.out, output, endings, source, held)
             if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
                 print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
             print(f"session: {session_id}", file=sys.stderr)
             if handle is not None:
-                _replace_content(handle, session_id)
+                _replace_content(handle, session_id.encode())
         if pipe:
             if isinstance(sys.stderr, _HeldMessages):  # the reader may wait for the message first
                 if _messages_hit(args):
@@ -246,7 +312,7 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 opened = os.fstat(handle.fileno())
                 if not (stat.S_ISFIFO(opened.st_mode) and os.path.samestat(opened, existing)):
                     raise PrivacyGatewayError("--session-file is no longer the named pipe it was")
-                handle.write(session_id)
+                _write_all(handle, session_id.encode())
         if report is not None:
             _write_report(args.report, report)
     return EXIT_OK
@@ -255,8 +321,9 @@ def _pseudonymize(args: argparse.Namespace) -> int:
 def _restore(args: argparse.Namespace) -> int:
     text, endings, source = _read_input(args.file)
     with Gateway(args.config) as gateway:
+        _refuse_overwriting(args, gateway.config.audit.path)
         result = gateway.restore(text, args.session, args.mode)
-    _refuse_overwriting(args)
+    _refuse_overwriting(args, gateway.config.audit.path)
     _write_output(args.out, result.text, endings, source)
     if result.unknown_tokens:
         print(f"unknown tokens: {', '.join(result.unknown_tokens)}", file=sys.stderr)
@@ -307,6 +374,13 @@ COMMANDS = {
 }
 
 
+def _output_path(word: str) -> Path:
+    """Refuse `file.txt/` and `file.txt/.`, which Path would turn into `file.txt`."""
+    if os.path.dirname(word) and os.path.basename(word) in ("", "."):
+        raise argparse.ArgumentTypeError(f"{word!r} names a folder, not a file")
+    return Path(word)
+
+
 def _build_parser() -> argparse.ArgumentParser:
     shared = argparse.ArgumentParser(add_help=False)
     shared.add_argument("--config", type=Path, default=None, help="extra configuration file")
@@ -316,8 +390,8 @@ def _build_parser() -> argparse.ArgumentParser:
 
     pseudonymize = commands.add_parser("pseudonymize", parents=[shared])
     pseudonymize.add_argument("file", nargs="?", default="-")
-    pseudonymize.add_argument("--out", type=Path, default=None)
-    pseudonymize.add_argument("--session-file", type=Path, default=None)
+    pseudonymize.add_argument("--out", type=_output_path, default=None)
+    pseudonymize.add_argument("--session-file", type=_output_path, default=None)
     pseudonymize.add_argument("--session-key", default=None)
     pseudonymize.add_argument("--report", choices=REPORT_FORMATS, default=None)
 
@@ -325,7 +399,7 @@ def _build_parser() -> argparse.ArgumentParser:
     restore.add_argument("file", nargs="?", default="-")
     restore.add_argument("--session", required=True)
     restore.add_argument("--mode", choices=RESTORE_MODES, default=None)
-    restore.add_argument("--out", type=Path, default=None)
+    restore.add_argument("--out", type=_output_path, default=None)
 
     validate = commands.add_parser("validate", parents=[shared])
     validate.add_argument("file", nargs="?", default="-")
@@ -353,19 +427,25 @@ def main(argv: list[str] | None = None) -> int:
             args = _build_parser().parse_args(words)
             return _run(args)
     finally:
-        if args is None:  # a wrong call: any word can be a path
-            possible = [part for word in words for part in (word, word.partition("=")[2])]
-            held.release(_errors_go_to(possible, _reads_stdin(words)))
-        else:  # `-- classes` gets here too and names no output
-            held.release(args.command in FILE_COMMANDS and _messages_hit(args))
+        command = _command(words)
+        if args is None:  # a wrong call
+            harmful = _would_overwrite(sys.stderr)
+            if command in FILE_COMMANDS or command not in COMMANDS:  # any word can be the input
+                possible = [part for word in words for part in (word, word.partition("=")[2])]
+                harmful = harmful or _errors_go_to(possible, _reads_stdin(words))
+        else:
+            harmful = _messages_hit(args) or (command not in FILE_COMMANDS and _would_overwrite(sys.stderr))
+        held.release(harmful)
+
+
+def _command(words: Sequence[str]) -> str | None:
+    return next((word for word in words if word != "--"), None)
 
 
 def _messages_wait(words: Sequence[str]) -> bool:
-    """Whether messages wait until the end, when every path can be compared with their file."""
+    """Whether messages wait until the end, when they can be compared with their file."""
     if sys.stderr is None:
-        return words[:1] in (["pseudonymize"], ["restore"])
-    if words and words[0] in COMMANDS and words[0] not in FILE_COMMANDS:
-        return False
+        return _command(words) in FILE_COMMANDS
     try:
         return _redirected_file(sys.stderr) is not None
     except OSError:
@@ -377,9 +457,10 @@ def _reads_stdin(words: Sequence[str]) -> bool:
     names = [
         word
         for before, word in zip(["", *words], words, strict=False)
-        if word == "-" or not (word.startswith("-") or (before.startswith("--") and "=" not in before))
+        if word == "-"
+        or not (word.startswith("-") or (before.startswith("--") and before != "--" and "=" not in before))
     ]
-    return len(names) < 2 or names[1] == "-"
+    return bool(words) and (len(names) < 2 or names[1] == "-")
 
 
 def _run(args: argparse.Namespace) -> int:
@@ -396,8 +477,9 @@ def _run(args: argparse.Namespace) -> int:
     except PrivacyGatewayError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
-    except OSError as exc:
-        print(f"error: {exc}", file=sys.stderr)
+    except (OSError, UnicodeDecodeError) as exc:
+        if sys.stderr is not None or isinstance(exc, OSError):  # else print would use standard output
+            print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:
         # the message can quote a stored value
