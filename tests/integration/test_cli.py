@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+import io
 import os
 import sqlite3
 import subprocess
@@ -12,6 +13,7 @@ from typing import IO, Any
 
 import pytest
 
+from privacy_gateway import cli
 from privacy_gateway.cli import _write_private, main
 from privacy_gateway.model import PrivacyGatewayError
 
@@ -607,6 +609,30 @@ def test_neither_output_is_replaced_when_the_disk_is_full(
     assert "synthetic" in capsys.readouterr().err
     left = [path.read_text(encoding="utf-8") for path in (saved, session) if path.exists()]
     assert left == (["before", "old"] if existing else [])
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_an_output_that_fails_while_it_is_replaced_keeps_none_of_the_added_text(
+    gateway_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, existing: bool
+) -> None:
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+    source, saved = tmp_path / "in.txt", tmp_path / "saved.txt"
+    source.write_text("kein Fund. " * 20, encoding="utf-8")
+    if existing:
+        saved.write_text("before", encoding="utf-8")
+    write_all, calls = cli._write_all, []
+
+    def fails_the_second_time(handle: io.FileIO, data: bytes) -> None:
+        calls.append(data)
+        if len(calls) == 2:
+            write_all(handle, data[:3])
+            raise OSError(errno.EIO, "synthetic")
+        write_all(handle, data)
+
+    monkeypatch.setattr(cli, "_write_all", fails_the_second_time)
+    assert main(["pseudonymize", str(source), "--out", str(saved)]) == 1
+    assert (saved.read_text(encoding="utf-8") if saved.exists() else None) == ("keiore" if existing else None)
 
 
 @pytest.mark.posix_only
