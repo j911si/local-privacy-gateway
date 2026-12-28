@@ -215,11 +215,16 @@ def _secure_space(handle: io.FileIO, data: bytes) -> None:
 
 def _replace_content(handle: io.FileIO, data: bytes) -> None:
     regular = stat.S_ISREG(os.fstat(handle.fileno()).st_mode)
-    if regular:
-        handle.seek(0)
-    _write_all(handle, data)
-    if regular:
-        handle.truncate()
+    try:
+        if regular:
+            handle.seek(0)
+        _write_all(handle, data)
+        if regular:
+            handle.truncate()
+    except BaseException:
+        if regular:
+            handle.seek(len(data))  # the end of what _secure_space added, where _open_private looks
+        raise
 
 
 def _write_private(target: Path, text: str, *protected: os.stat_result | None) -> None:
