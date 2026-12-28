@@ -24,7 +24,7 @@ class AuditLog:
 
     def __init__(self, path: Path | None) -> None:
         self._path = Path(path) if path is not None else None
-        self._lock = threading.Lock()  # the proxy writes from its event loop and its worker
+        self._lock = threading.Lock()  # the proxy writes from two threads
 
     def pseudonymize(
         self,
@@ -99,20 +99,48 @@ class AuditLog:
     def error(self, exc_type: str, stage: str) -> None:
         self._write("error", exc_type=exc_type, stage=stage)
 
+    def batch(self) -> AuditBatch:
+        """A log that holds its lines until `flush` writes them here."""
+        return AuditBatch(self)
+
     def _write(self, event: str, **fields: object) -> None:
         if self._path is None:
             return
+        record = {"ts": datetime.now(UTC).isoformat(), "event": event, **fields}
+        self._append(json.dumps(record, ensure_ascii=False) + "\n")
+
+    def _append(self, lines: str) -> None:
+        """Write complete lines; the location and the permissions are checked every time."""
         refuse_remote_location(self._path)
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
         os.chmod(parent, 0o700)
-        record = {"ts": datetime.now(UTC).isoformat(), "event": event, **fields}
         descriptor = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
         if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
             os.fchmod(descriptor, 0o600)
         with self._lock, os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             refuse_if_open(descriptor, self._path)
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            handle.write(lines)
+
+
+class AuditBatch(AuditLog):
+    """Lines of one answer, written together so that they share one check of the location."""
+
+    def __init__(self, log: AuditLog) -> None:
+        super().__init__(log._path)
+        self._log = log
+        self._lines: list[str] = []
+
+    def _append(self, lines: str) -> None:
+        self._lines.append(lines)
+
+    def __len__(self) -> int:
+        return len(self._lines)
+
+    def flush(self) -> None:
+        lines, self._lines = self._lines, []
+        if lines:
+            self._log._append("".join(lines))
 
 
 class RequestAuditLog:

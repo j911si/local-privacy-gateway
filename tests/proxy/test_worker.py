@@ -3,10 +3,14 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import gc
 import json
 import re
+import sqlite3
 import threading
+import time
+import traceback
 from collections.abc import AsyncIterator, Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -16,9 +20,10 @@ import pytest
 
 from privacy_gateway import Gateway
 from privacy_gateway import api as core
+from privacy_gateway import audit as audit_module
 from privacy_gateway.model import ConfigError, Leak, LeakageError, VaultError
 from privacy_gateway.vault import Vault
-from privacy_gateway_proxy import server
+from privacy_gateway_proxy import server, tool_policy
 from privacy_gateway_proxy.server import create_app as real_create_app
 from privacy_gateway_proxy.settings import ProxySettings
 
@@ -65,13 +70,14 @@ class Call:
         method: str = "POST",
         path: str = "/v1/messages",
         query: str = "",
+        extra: tuple[tuple[bytes, bytes], ...] = (),
     ) -> None:
         self._parts: asyncio.Queue[bytes] = asyncio.Queue()
         self._body = json.dumps(body).encode() if body is not None else b""
         self._delivered = False
         self.status: int | None = None
         self.data = b""
-        headers = [(b"host", b"127.0.0.1:8787"), (b"content-type", b"application/json")]
+        headers = [(b"host", b"127.0.0.1:8787"), (b"content-type", b"application/json"), *extra]
         if key is not None:
             headers.append((b"x-pgw-session", key.encode()))
         scope = {
@@ -319,8 +325,9 @@ async def test_an_exception_in_the_check_sends_nothing_and_frees_the_slot(
     upstream = Upstream()
     app = _app(gateway, upstream, tmp_path, max_concurrent=1, admission_wait_s=0.2)
     failed = Call(app, _body(f"defekt {MAIL}"))
-    with pytest.raises(RuntimeError, match="synthetic"):
+    with pytest.raises(RuntimeError, match="check failed: RuntimeError") as caught:
         await failed.done()
+    assert "synthetic" not in "".join(traceback.format_exception(caught.value))
     left = stored_sessions(gateway)
     later = await Call(app, _body("hallo"), KEY_A).done()
 
@@ -652,7 +659,7 @@ async def test_nothing_is_sent_when_the_request_session_cannot_be_purged(
     monkeypatch.setattr(Vault, "purge", broken)
     upstream = Upstream()
     call = Call(_app(gateway, upstream, tmp_path), _body(f"Konto {IBAN}"))
-    with pytest.raises(RuntimeError, match="synthetic"):
+    with pytest.raises(RuntimeError, match="check failed: RuntimeError"):
         await call.done()
 
     assert call.status == 500
@@ -676,3 +683,291 @@ def test_an_unknown_session_is_not_named_in_the_error(gateway: Gateway) -> None:
     with pytest.raises(VaultError) as caught:
         gateway.vault.load("synthetic-session-id")
     assert "synthetic-session-id" not in str(caught.value)
+
+
+def _core_lines(gateway: Gateway) -> list[dict[str, Any]]:
+    path = gateway.config.audit.path
+    return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
+
+@pytest.fixture
+def checks(monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    """The thread of every location check; both audit logs make one before each write."""
+    threads: list[int] = []
+    refuse = audit_module.refuse_remote_location
+
+    def noted(path: Path) -> None:
+        threads.append(threading.get_ident())
+        refuse(path)
+
+    monkeypatch.setattr(audit_module, "refuse_remote_location", noted)
+    return threads
+
+
+@pytest.mark.asyncio
+async def test_the_event_loop_writes_no_audit_line(
+    gateway: Gateway, tmp_path: Path, checks: list[int]
+) -> None:
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path, auth_token="t" * 32)
+    token = ((b"x-pgw-auth", b"t" * 32),)
+    answered = await Call(app, _body(f"Konto {IBAN}"), KEY_A, extra=token).done()
+    denied = await Call(app, _body("hallo"), KEY_A).done()
+    unknown = await Call(app, _body("hallo"), KEY_A, path="/v1/unbekannt", extra=token).done()
+    malformed = await Call(app, _body("hallo"), KEY_A, query="x=1", extra=token).done()
+
+    async def streamed() -> httpx.Response:
+        return httpx.Response(200, content=_delta("eins <IBAN_001> "))
+
+    upstream.reply = lambda sent: streamed()
+    stream = await Call(app, _body(f"Konto {IBAN}", stream=True), KEY_A, extra=token).done()
+
+    assert [answered.status, denied.status, malformed.status, stream.status] == [200, 401, 400, 200]
+    assert unknown.status >= 400
+    assert IBAN in answered.text and IBAN in stream.text
+    assert len(entries(tmp_path / "audit")) == 5
+    assert [line["event"] for line in _core_lines(gateway)].count("restore") >= 2
+    assert checks and threading.get_ident() not in checks
+
+
+@pytest.mark.asyncio
+async def test_each_piece_is_audited_on_disk_before_the_client_gets_it(
+    gateway: Gateway, tmp_path: Path, checks: list[int]
+) -> None:
+    pieces: asyncio.Queue[bytes | None] = asyncio.Queue()
+    audited: list[int] = []
+
+    class Reader(Call):
+        async def _send(self, message: dict) -> None:
+            if message.get("body"):
+                audited.append([line["event"] for line in _core_lines(gateway)].count("restore"))
+            await super()._send(message)
+
+    async def stream() -> AsyncIterator[bytes]:
+        while (piece := await pieces.get()) is not None:
+            yield piece
+
+    async def streamed() -> httpx.Response:
+        return httpx.Response(200, content=stream())
+
+    upstream = Upstream()
+    upstream.reply = lambda sent: streamed()
+    app = _app(gateway, upstream, tmp_path)
+    call = Reader(app, _body(f"Konto {IBAN}", stream=True), KEY_A)
+    pieces.put_nowait(_delta("eins <IBAN_001> "))
+    await call.part()
+    before = len(checks)
+    pieces.put_nowait(_delta("zwei ") + _delta("drei "))  # one network piece, two restores
+    await call.part()
+    after = len(checks)
+    pieces.put_nowait(None)
+    await call.done()
+
+    assert audited[:2] == [1, 3]
+    assert after > before  # the location is checked before every write
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stream", [False, True])
+async def test_an_answer_whose_audit_line_fails_is_held_back(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool
+) -> None:
+    closed: list[bool] = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            if stream:
+                yield _delta("eins <IBAN_001> ")
+            else:
+                yield json.dumps({"content": [{"type": "text", "text": "<IBAN_001>"}]}).encode()
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    def refused(path: Path) -> None:
+        raise PermissionError("synthetic")
+
+    async def answer() -> httpx.Response:
+        monkeypatch.setattr(audit_module, "refuse_remote_location", refused)
+        return httpx.Response(200, stream=Body())
+
+    upstream = Upstream()
+    upstream.reply = lambda sent: answer()
+    call = Call(_app(gateway, upstream, tmp_path), _body(f"Konto {IBAN}", stream=stream), KEY_A)
+    with pytest.raises(PermissionError):
+        await call.done()
+
+    assert len(upstream.sent) == 1
+    assert IBAN not in call.text
+    assert closed
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_request_still_gets_its_audit_lines(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold
+) -> None:
+    app = _app(gateway, Upstream(), tmp_path)
+    first = await Call(app, _body("hallo"), KEY_A).done()
+    refuse = audit_module.refuse_remote_location
+
+    def slow(path: Path) -> None:
+        hold.block()
+        refuse(path)
+
+    monkeypatch.setattr(audit_module, "refuse_remote_location", slow)
+    running = Call(app, _body("x"), KEY_A, query="x=1")
+    await hold.reached()
+    queued = Call(app, _body("x"), KEY_A, query="x=2")
+    for _ in range(20):
+        await asyncio.sleep(0)
+    for call in (running, queued):
+        call.task.cancel()
+    await asyncio.wait([running.task, queued.task], timeout=WAIT_S)
+    hold.gate.set()
+    async with asyncio.timeout(WAIT_S):
+        while len(entries(tmp_path / "audit")) < 3:
+            await asyncio.sleep(0.01)
+
+    assert first.status == 200
+    assert [entry["verdict"] for entry in entries(tmp_path / "audit")][1:] == ["blocked"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_header_finding_decides_the_answer_before_a_query_finding(
+    gateway: Gateway, tmp_path: Path
+) -> None:
+    upstream = Upstream()
+    call = await Call(
+        _app(gateway, upstream, tmp_path), _body("Frau Schneider"), KEY_A,
+        query="beta=Schneider", extra=((b"x-note", b"Schneider"),),
+    ).done()
+
+    (entry,) = entries(tmp_path / "audit")
+    assert call.status == 422 and "privacy_gateway_leak" in call.text
+    paths = [finding["path"] for finding in entry["outgoing"]["rescan"]["findings"]]
+    assert len(paths) == 2 and any(path.startswith("headers") for path in paths)
+    assert "Schneider" not in call.text + json.dumps(entry)
+    assert upstream.sent == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("then", ["next", "idle", "shutdown"])
+async def test_a_request_session_is_purged_once_the_vault_is_free_again(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, then: str
+) -> None:
+    monkeypatch.setattr(server, "PURGE_RETRY_S", 0.05 if then == "idle" else 60, raising=False)
+    locked = [True]
+    purge = Vault.purge
+
+    def busy(self: Vault, session_id: str) -> None:
+        if locked[0]:
+            raise sqlite3.OperationalError("database is locked")
+        purge(self, session_id)
+
+    monkeypatch.setattr(Vault, "purge", busy)
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path)
+    async with app.router.lifespan_context(app):
+        failed = Call(app, _body(f"Konto {IBAN}"))
+        with pytest.raises(RuntimeError, match="check failed: OperationalError"):
+            await failed.done()
+        left = stored_sessions(gateway)
+        locked[0] = False
+        if then == "next":
+            await Call(app, _body("hallo"), KEY_A).done()
+            assert stored_sessions(gateway) == 1  # only the one with a key
+        if then == "idle":
+            deadline = time.monotonic() + WAIT_S
+            while stored_sessions(gateway) and time.monotonic() < deadline:
+                await asyncio.sleep(0.05)
+            assert stored_sessions(gateway) == 0
+
+    assert left == 1
+    assert not any(IBAN in sent or "IBAN_" in sent for sent in upstream.sent)
+    assert stored_sessions(gateway) == (1 if then == "next" else 0)
+
+
+def test_two_applications_built_at_once_do_not_share_a_gateway(tmp_path: Path) -> None:
+    meet = threading.Barrier(2)
+
+    class Watched(Gateway):
+        """Its claim is read by both threads before either sets it, unless a lock prevents that."""
+
+        @property
+        def _served(self) -> bool:
+            claimed = self.__dict__.get("claimed", False)
+            with contextlib.suppress(threading.BrokenBarrierError):
+                meet.wait(0.5)
+            return claimed
+
+        @_served.setter
+        def _served(self, value: bool) -> None:
+            self.__dict__["claimed"] = value
+
+    settings = ProxySettings(upstream_base_url=UPSTREAM, audit_dir=tmp_path / "audit")
+    shared, results = Watched(), []
+
+    def build() -> None:
+        try:
+            real_create_app(settings, shared)
+            results.append("built")
+        except ConfigError:
+            results.append("refused")
+
+    threads = [threading.Thread(target=build) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(WAIT_S)
+    assert sorted(results) == ["built", "refused"]
+
+
+@pytest.mark.asyncio
+async def test_a_gateway_is_free_after_a_failed_start_and_after_a_clean_stop(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    settings = ProxySettings(upstream_base_url=UPSTREAM, audit_dir=tmp_path / "audit")
+
+    def broken(*args: Any) -> None:
+        raise ConfigError("synthetic")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(tool_policy, "check_settings", broken)
+        with pytest.raises(ConfigError, match="synthetic"):
+            real_create_app(settings, gateway)
+    app = real_create_app(settings, gateway)
+    async with app.router.lifespan_context(app):
+        with pytest.raises(ConfigError, match="new gateway"):
+            real_create_app(settings, gateway)
+    app = real_create_app(settings, gateway)
+    async with app.router.lifespan_context(app):
+        pass
+
+
+@pytest.mark.asyncio
+async def test_the_upstream_answer_is_closed_when_the_client_left_before_it_started(
+    gateway: Gateway, tmp_path: Path
+) -> None:
+    closed: list[bool] = []
+
+    class Body(httpx.AsyncByteStream):
+        async def __aiter__(self) -> AsyncIterator[bytes]:
+            yield _delta("eins ")
+
+        async def aclose(self) -> None:
+            closed.append(True)
+
+    class Gone(Call):
+        async def _send(self, message: dict) -> None:
+            raise OSError("synthetic")
+
+    async def streamed() -> httpx.Response:
+        return httpx.Response(200, stream=Body())
+
+    upstream = Upstream()
+    upstream.reply = lambda sent: streamed()
+    call = Gone(_app(gateway, upstream, tmp_path), _body("hallo", stream=True), KEY_A)
+    await asyncio.wait([call.task], timeout=WAIT_S)
+
+    assert call.task.exception() is not None
+    assert closed

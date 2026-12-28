@@ -15,7 +15,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from privacy_gateway.audit import AuditLog
+from privacy_gateway.audit import AuditBatch, AuditLog
 from privacy_gateway.classes import ClassRegistry, Policy
 from privacy_gateway.config import Config, load_config
 from privacy_gateway.detect import Pipeline
@@ -95,9 +95,12 @@ class Gateway:
         """Open a session that keeps its token mapping across calls."""
         if key is None:
             session_id = self.vault.create_session("", self.config.hash())
-        else:
-            session_id = self.vault.get_or_create_session(key, self.config.hash())
-        return GatewaySession(self, session_id)
+            try:
+                return GatewaySession(self, session_id)
+            except Exception:
+                self._discard(session_id)  # the caller never learns its id
+                raise
+        return GatewaySession(self, self.vault.get_or_create_session(key, self.config.hash()))
 
     def pseudonymize(self, text: str) -> PseudonymizeResult:
         """Replace every detected value with a token; fails closed on any leak."""
@@ -628,6 +631,11 @@ class SessionSnapshot:
         self._audit_id = gateway._audit_id(session_id)
         self._mode = gateway.config.restore.mode
         self._entries = entries
+
+    def hold_audit(self) -> AuditBatch:
+        """From now on hold the restore lines of this snapshot until the batch is written."""
+        self._audit = self._audit.batch()
+        return self._audit
 
     def entries(self) -> Mapping[str, VaultEntry]:
         """Every token mapping the session knew."""

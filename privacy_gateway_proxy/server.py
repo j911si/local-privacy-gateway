@@ -9,11 +9,13 @@ import logging
 import os
 import re
 import secrets
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import AsyncIterator, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -94,6 +96,8 @@ ERROR_TYPES = frozenset(
     }
 )
 MAX_ERROR_BODY = 64 * 1024
+PURGE_RETRY_S = 60.0
+_claim = threading.Lock()
 
 
 _transform: Any
@@ -114,14 +118,14 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     """Build the proxy application for one gateway and one upstream client."""
     check_bind(settings)
     upstream = client if client is not None else httpx.AsyncClient(timeout=UPSTREAM_TIMEOUT)
-    # one worker thread owns the vault connection of the gateway
-    if getattr(gateway, "_vault", None) is not None or getattr(gateway, "_served", False):
-        raise ConfigError("this gateway has an open vault or serves another app, pass a new gateway")
-    gateway._served = True
-    sessions: OrderedDict[str, Any] = OrderedDict()
+    sessions = _Sessions()
     slots = asyncio.Semaphore(settings.max_concurrent)
     # The only thread that touches gateway sessions, `sessions` and the vault.
     worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pgw-worker")
+    # Writes the audit lines of the event loop. Each write makes some forty system calls, and next
+    # to a running check every one of them waits for the interpreter lock. It gets value-free
+    # arguments only. Never shut down: the end of the process waits for its queue.
+    auditor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pgw-audit")
     _refuse_locations(settings, gateway)
     trail = RequestAuditLog(audit_dir_for(settings))
     refusals = RefusalThrottle()
@@ -133,18 +137,37 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     async def health(request: Request) -> Response:
         return JSONResponse({"status": "ok"})
 
+    purging: asyncio.Task[None] | None = None
+
+    async def purge_later() -> None:
+        while sessions.unpurged:
+            await asyncio.sleep(PURGE_RETRY_S)
+            with suppress(RuntimeError):  # still locked, or the shutdown has begun
+                await _in_worker(worker, _purge_left, gateway, sessions)
+
     async def proxy(request: Request) -> Response:
-        return await _dispatch(
-            request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals,
-            worker,
-        )
+        nonlocal purging
+        held = _HeldAudit(auditor)
+        token = _held.set(held)
+        try:
+            return await _dispatch(
+                request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals,
+                worker,
+            )
+        finally:
+            _held.reset(token)
+            if sessions.unpurged and (purging is None or purging.done()):
+                purging = asyncio.create_task(purge_later())
+            await held.flush()
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
         try:
             yield
         finally:
-            await _stop_worker(worker, gateway)
+            if purging is not None:
+                purging.cancel()
+            await _stop_worker(worker, gateway, sessions)
 
     app = Starlette(
         routes=[
@@ -161,18 +184,72 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     app.state.trail = trail
     app.state.refusals = refusals
     _redact_access_log()
+    with _claim:  # last, so a failed start claims nothing; one worker thread owns the vault
+        if getattr(gateway, "_vault", None) is not None or getattr(gateway, "_served", False):
+            raise ConfigError(
+                "this gateway has an open vault or serves another app, pass a new gateway"
+            )
+        gateway._served = True
     return app
+
+
+class _Sessions(OrderedDict[str, Any]):
+    """The cached sessions by key, and the ids of request sessions the vault did not purge yet."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.unpurged: list[str] = []
+
+
+class _HeldAudit:
+    """Audit writes of one request, finished by the audit thread before its answer goes on.
+
+    Holds bound log methods with value-free arguments, never a session or a mapping.
+    """
+
+    def __init__(self, auditor: ThreadPoolExecutor) -> None:
+        self._auditor = auditor
+        self._writes: list[Callable[[], Any]] = []
+
+    def add(self, write: Callable[..., Any], *args: Any, **fields: Any) -> None:
+        self._writes.append(partial(write, *args, **fields))
+
+    async def flush(self) -> None:
+        writes, self._writes = self._writes, []
+
+        def run() -> None:
+            for write in writes:
+                write()
+
+        if writes:  # shielded: what the thread accepted is written even for a cancelled request
+            await asyncio.shield(asyncio.wrap_future(self._auditor.submit(run)))
+
+
+# set while the event loop handles a request; a job in the worker thread does not see it
+_held: ContextVar[_HeldAudit | None] = ContextVar("pgw_held_audit", default=None)
+
+
+def _write_audit(write: Callable[..., Any], *args: Any, **fields: Any) -> None:
+    held = _held.get()
+    if held is None:
+        write(*args, **fields)
+    else:
+        held.add(write, *args, **fields)
 
 
 async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args: Any) -> Any:
     """Run `job` in the worker thread; a cancelled caller still waits until its turn has ended.
 
     So the slot it frees afterwards is no longer in use, neither by the job nor in the queue.
+    A job that fails is reported by exception type only, because the text may quote content.
     """
     cancelled: asyncio.CancelledError | None = None
 
-    def unless_cancelled() -> Any:
-        return job(*args) if cancelled is None else None
+    def unless_cancelled() -> tuple[Any, str | None]:
+        try:
+            return (job(*args) if cancelled is None else None), None
+        except Exception as exc:  # noqa: BLE001 - by type only
+            return None, type(exc).__name__
 
     future = asyncio.wrap_future(worker.submit(unless_cancelled))
     while not future.done():
@@ -180,20 +257,26 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
             await asyncio.wait([future])
         except asyncio.CancelledError as exc:
             cancelled = exc
-    if cancelled is None:
-        return future.result()
-    future.exception()  # else asyncio logs its text, which may quote content
-    raise cancelled
+    if cancelled is not None:
+        raise cancelled
+    result, error = future.result()
+    if error is not None:
+        raise RuntimeError(f"check failed: {error}")
+    return result
 
 
-async def _stop_worker(worker: ThreadPoolExecutor, gateway: Any) -> None:
+async def _stop_worker(worker: ThreadPoolExecutor, gateway: Any, sessions: _Sessions) -> None:
     """Close the vault in the thread that opened it, after the queued jobs, and end the thread."""
 
     def close() -> str | None:
         try:
-            gateway.close()
+            try:
+                _purge_left(gateway, sessions)
+            finally:
+                gateway.close()
         except Exception as exc:  # noqa: BLE001 - by type only, its text may quote content
             return type(exc).__name__
+        gateway._served = False
         return None
 
     closing = asyncio.wrap_future(worker.submit(close))
@@ -285,7 +368,7 @@ async def _dispatch(
     settings: ProxySettings,
     gateway: Any,
     client: httpx.AsyncClient,
-    sessions: OrderedDict[str, Any],
+    sessions: _Sessions,
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
     slots: asyncio.Semaphore,
@@ -374,7 +457,7 @@ async def _admitted(
     settings: ProxySettings,
     gateway: Any,
     client: httpx.AsyncClient,
-    sessions: OrderedDict[str, Any],
+    sessions: _Sessions,
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
     release_slot: Callable[[], None],
@@ -441,7 +524,7 @@ async def _admitted(
 def _passthrough_findings(
     request: Request,
     gateway: Any,
-    sessions: OrderedDict[str, Any],
+    sessions: _Sessions,
     key: str | None,
     settings: ProxySettings,
 ) -> tuple[str, list[audit_trail.Hit]]:
@@ -458,7 +541,7 @@ def _passthrough_findings(
 
 
 def _path_findings(
-    request: Request, gateway: Any, sessions: OrderedDict[str, Any], key: str | None
+    request: Request, gateway: Any, sessions: _Sessions, key: str | None
 ) -> str:
     """Classes found in the decoded path segments by the read-only scan, comma-joined."""
     path = unquote(request.url.path)
@@ -482,7 +565,7 @@ def _query_leaves(request: Request) -> list[TextRef]:
 
 
 def _query_findings(
-    request: Request, gateway: Any, sessions: OrderedDict[str, Any], settings: ProxySettings
+    request: Request, gateway: Any, sessions: _Sessions, settings: ProxySettings
 ) -> str:
     """Classes found in the query values, for every method and path."""
     leaves = _query_leaves(request)
@@ -493,7 +576,7 @@ def _query_findings(
 
 
 def _scan_classes(
-    leaves: list[TextRef], gateway: Any, sessions: OrderedDict[str, Any], key: str | None
+    leaves: list[TextRef], gateway: Any, sessions: _Sessions, key: str | None
 ) -> str:
     session, release = _request_session(gateway, sessions, key)
     try:
@@ -544,7 +627,7 @@ async def _transformed(
     settings: ProxySettings,
     gateway: Any,
     client: httpx.AsyncClient,
-    sessions: OrderedDict[str, Any],
+    sessions: _Sessions,
     trail: RequestAuditLog,
     tool_trail: RequestAuditLog,
     release_slot: Callable[[], None],
@@ -651,10 +734,9 @@ def _check(
         _audit(gateway, key, path, fields, session, "failed", streaming, started, include_system)
         hits = [*rescan.hits, *header_hits, *query_hits]
         record("blocked", "ok", **{**outcome, "rescan": audit_trail.Rescan("findings", hits)})
-        if query_hits:
-            message = _query_message(_class_names(query_hits))
-            return _error("invalid_request_error", message, 400)
-        return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
+        if header_hits:
+            return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
+        return _error("invalid_request_error", _query_message(_class_names(query_hits)), 400)
 
     _debug_dump(settings, key, new_body)
     return _Checked(
@@ -676,6 +758,9 @@ async def _forward(
     path = request.url.path
     key, payload, forwarded, session, fields, streaming, started, record = checked
     include_system = settings.transform_system
+    held = _held.get()
+    hold_audit = getattr(session, "hold_audit", None)
+    restores = hold_audit() if hold_audit is not None else None
     try:
         upstream_request = client.build_request(
             "POST",
@@ -704,8 +789,13 @@ async def _forward(
         record("error", "ok")
         return _upstream_error(exc)
 
-    _audit(gateway, key, path, fields, session, "ok", streaming, started, include_system)
-    request_id = record("ok", "ok", upstream_status=response.status_code)
+    try:
+        _audit(gateway, key, path, fields, session, "ok", streaming, started, include_system)
+        request_id = record("ok", "ok", upstream_status=response.status_code)
+        await held.flush()
+    except BaseException:
+        await response.aclose()
+        raise
     headers = _response_headers(response.headers)
     if response.status_code >= 400:
         try:
@@ -727,14 +817,19 @@ async def _forward(
         streaming=streaming,
     )
 
+    def audit_restores() -> None:
+        if restores:
+            held.add(restores.flush)
+
     def audit_tools() -> None:
         if guard.entries:
-            tool_trail.write(tool_policy.AUDIT_EVENT, guard.audit_fields(request_id))
+            held.add(tool_trail.write, tool_policy.AUDIT_EVENT, guard.audit_fields(request_id))
 
     if streaming:
         restorer = _stream_restorer_factory(lenient.restore_text, guard)
-        return StreamingResponse(
-            _restored_stream(response, restorer, audit_tools),
+        return _UpstreamStream(
+            response,
+            _restored_stream(response, restorer, held, audit_restores, audit_tools),
             status_code=response.status_code,
             headers=headers,
         )
@@ -745,7 +840,10 @@ async def _forward(
     data = _parse_json(raw_body)
     if not isinstance(data, dict):
         return Response(raw_body, status_code=response.status_code, headers=headers)
-    restored = guard.restore_response(_transform.restore_response(data, lenient))
+    try:
+        restored = guard.restore_response(_transform.restore_response(data, lenient))
+    finally:
+        audit_restores()
     audit_tools()
     if guard.blocked:
         return _error(tool_policy.ERROR_TYPE, guard.message(), 422)
@@ -781,30 +879,57 @@ async def _passthrough(
         response = await client.send(upstream_request, stream=True)
     except httpx.HTTPError as exc:
         return _upstream_error(exc)
-    return StreamingResponse(
+    return _UpstreamStream(
+        response,
         _forwarded_stream(response),
         status_code=response.status_code,
         headers=_response_headers(response.headers),
     )
 
 
+class _UpstreamStream(StreamingResponse):
+    """A streamed answer that closes its upstream even when the client left before the start."""
+
+    def __init__(self, upstream: httpx.Response, content: Any, **options: Any) -> None:
+        super().__init__(content, **options)
+        self._upstream = upstream
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._upstream.aclose()
+
+
 async def _restored_stream(
-    response: httpx.Response, restorer: Any, on_close: Any = None
+    response: httpx.Response,
+    restorer: Any,
+    held: _HeldAudit,
+    audit_restores: Callable[[], None],
+    audit_tools: Callable[[], None],
 ) -> AsyncIterator[bytes]:
+    """Restore piece by piece; the audit lines of a piece are on disk before it is sent."""
     try:
         async for chunk in _raw_chunks(response):
             restored = restorer.feed(chunk)
+            audit_restores()
+            await held.flush()
             if restored:
                 yield restored
             if getattr(restorer, "closed", False):
                 break
         tail = restorer.finish()
+        audit_restores()
+        await held.flush()
         if tail:
             yield tail
     finally:
-        await response.aclose()
-        if on_close is not None:
-            on_close()
+        try:
+            audit_restores()
+            audit_tools()
+            await held.flush()
+        finally:
+            await response.aclose()
 
 
 async def _forwarded_stream(response: httpx.Response) -> AsyncIterator[bytes]:
@@ -855,13 +980,22 @@ async def _raw_chunks(response: httpx.Response) -> AsyncIterator[bytes]:
         yield chunk
 
 
+def _purge_left(gateway: Any, sessions: _Sessions) -> None:
+    """Purge the request sessions an earlier attempt left behind; runs in the worker."""
+    while sessions.unpurged:
+        gateway.vault.purge(sessions.unpurged[0])
+        sessions.unpurged.pop(0)
+
+
 def _request_session(
-    gateway: Any, sessions: OrderedDict[str, Any], key: str | None
+    gateway: Any, sessions: _Sessions, key: str | None
 ) -> tuple[Any, Callable[[], None]]:
     """The cached session of a key, or, without a key, a new session only for this request.
 
     The second item purges that request session from the vault; it does nothing for a key.
     """
+    with suppress(Exception):  # tried again later, this request does not depend on it
+        _purge_left(gateway, sessions)
     if key is not None:
         return _session_for(gateway, sessions, key), _keep
     session = gateway.session()
@@ -875,7 +1009,11 @@ def _request_session(
         purge = getattr(getattr(gateway, "vault", None), "purge", None)
         session_id = getattr(session, "session_id", None)
         if purge is not None and session_id:
-            purge(session_id)
+            try:
+                purge(session_id)
+            except Exception:
+                sessions.unpurged.append(session_id)
+                raise
 
     return session, release
 
@@ -884,7 +1022,7 @@ def _keep() -> None:
     """Release of a keyed session: it stays for the next request of that conversation."""
 
 
-def _session_for(gateway: Any, sessions: OrderedDict[str, Any], key: str) -> Any:
+def _session_for(gateway: Any, sessions: _Sessions, key: str) -> Any:
     session = sessions.pop(key, None)
     if session is None:
         session = gateway.session(key)
@@ -1193,7 +1331,7 @@ def _record(
         upstream_status=upstream_status,
         refused=refused,
     )
-    trail.write("proxy_request", fields)
+    _write_audit(trail.write, "proxy_request", fields)
     return str(fields["request_id"])
 
 
@@ -1211,7 +1349,8 @@ def _audit(
     event = getattr(getattr(gateway, "audit", None), "proxy_request", None)
     if event is None:
         return
-    event(
+    _write_audit(
+        event,
         path=path,
         fields=fields,
         tokens=_token_count(session),
