@@ -3,11 +3,13 @@
 from __future__ import annotations
 
 import builtins
+import errno
 import json
 import os
 import re
 import sqlite3
 import stat
+import sys
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -130,26 +132,40 @@ class AuditLog:
 def _append_to(path: Path, lines: str, flags: int = 0) -> None:
     """Append complete lines, on a new line if a failed write left a piece of one."""
     descriptor = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND | flags, 0o600)
-    if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
-        os.fchmod(descriptor, 0o600)
-    with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-        refuse_if_open(descriptor, path)
-        if stat.S_ISREG(os.fstat(descriptor).st_mode):
-            if fcntl is not None:
-                # held until the file is closed: no other process writes after the check
-                fcntl.flock(descriptor, fcntl.LOCK_EX)
-            if not _ends_a_line(path, os.fstat(descriptor)):
-                lines = "\n" + lines
-        handle.write(lines)
+    try:
+        if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
+            os.fchmod(descriptor, 0o600)
+        with os.fdopen(descriptor, "a", encoding="utf-8", closefd=False) as handle:
+            refuse_if_open(descriptor, path)
+            if stat.S_ISREG(os.fstat(descriptor).st_mode):
+                if fcntl is not None:
+                    # held until the file is closed: no other process writes after the check
+                    fcntl.flock(descriptor, fcntl.LOCK_EX)
+                if not _ends_a_line(descriptor, path):
+                    lines = "\n" + lines
+            handle.write(lines)
+        log = os.fstat(descriptor)
+        if stat.S_ISREG(log.st_mode) and not log.st_nlink:
+            raise FileNotFoundError(errno.ENOENT, "the audit log was deleted during the write")
+    finally:
+        os.close(descriptor)
 
 
-def _ends_a_line(path: Path, log: os.stat_result) -> bool:
+def _ends_a_line(descriptor: int, path: Path) -> bool:
     """Whether the open log is empty or ends a line; False when unsure, an empty line does no harm."""
+    log = os.fstat(descriptor)
     if not log.st_size:
         return True
+    # The open file itself, not its name: a pipe that took the name would lose a line to this reader.
+    same = {
+        "linux": f"/proc/self/fd/{descriptor}",
+        "darwin": f"/.vol/{log.st_dev}/{log.st_ino}",
+        "win32": path,  # no pipes among the files there
+    }.get(sys.platform)
+    if same is None:
+        return False
     try:
-        # not blocking, in case a pipe has taken the place of the file
-        with open(path, "rb", opener=lambda name, mode: os.open(name, mode | getattr(os, "O_NONBLOCK", 0))) as handle:
+        with open(same, "rb") as handle:
             if not os.path.samestat(os.fstat(handle.fileno()), log):
                 return False
             handle.seek(-1, os.SEEK_END)

@@ -1233,7 +1233,8 @@ the disk reports an error, each line is tried once, the answer is held back and 
 it can be written, gets the number of failed writes; one write can hold several lines. A write that
 ends in the middle of a line leaves an unreadable piece in the log; if the log is a regular file,
 the next line starts on a new one. On Windows this can fail if `pgw` and the proxy write to the same
-log at the same moment.
+log at the same moment. On Linux and macOS a log that is deleted during a write
+counts as a failed write.
 
 If the disk hangs instead, answers and refusals wait for their lines without a time limit. Neither
 the number of waiting requests nor their memory is limited, so on a disk that hangs for good the
