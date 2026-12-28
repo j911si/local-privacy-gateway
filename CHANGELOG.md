@@ -76,11 +76,11 @@ All notable changes to this project are documented in this file. The format foll
 - The proxy closes the upstream answer when the client left before the first byte was sent.
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.
-- A full disk no longer costs the old content of `--out` or `--session-file`. What the new content
-  needs beyond the size of the old one is written behind it and synced before the file is replaced,
-  and cut off again after an error. The session id is written last. If its file has no room for the
-  32 characters, `--out` is already replaced and the id is only on standard error. The README names
-  the [limits](README.md#known-limits).
+- A full disk normally no longer costs the old content of `--out` or `--session-file`. What the new
+  content needs beyond the size of the old one is written behind it and synced before the file is
+  replaced. After an error it is cut off again, unless that fails too or another program has written
+  to the file. The session id is written last, so `--out` is already replaced if its file has no
+  room for the 32 characters. The README names the [limits](README.md#known-limits).
 - `--session-file` and `--out` on the same file are refused; the session id replaced the output. A
   `--session-file` that is a regular file and cannot be opened is noticed before an existing `--out`
   file is replaced. For a named pipe only the write permission is checked then. A pipe is opened
