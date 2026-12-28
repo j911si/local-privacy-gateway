@@ -1393,7 +1393,7 @@ async def test_an_audit_line_the_checking_thread_cannot_write_is_reported_after_
     await asyncio.wait([call.task], timeout=WAIT_S)
 
     assert call.task.cancelled()
-    assert "check of a cancelled request failed: OSError" in caplog.text
+    assert "job of a cancelled caller failed: OSError" in caplog.text
     assert "synthetic" not in caplog.text and MAIL not in caplog.text
 
 

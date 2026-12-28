@@ -372,7 +372,7 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
     if cancelled is not None:
         if error is not None:  # nobody else sees it, and it may be an audit line not written
             logging.getLogger("privacy_gateway_proxy").warning(
-                "check of a cancelled request failed: %s", error
+                "job of a cancelled caller failed: %s", error
             )
         raise cancelled
     if error is not None:

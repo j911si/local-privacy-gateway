@@ -1204,8 +1204,8 @@ proxy had before it became a setting. It leaves room for Claude Code requests th
 A request holds one of `PGW_PROXY_MAX_CONCURRENT` slots from reading its body until the upstream
 call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. A body
 that stops arriving for `PGW_PROXY_ADMISSION_WAIT` seconds gets 408 and frees its slot. Every
-408, 413, 499 and 503 in the table above writes a `proxy_request` line with `verdict: error`, and
-all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
+408, 413, 499 and 503 in the table above, except the 503 during shutdown, writes a `proxy_request`
+line with `verdict: error`, and all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
 log (`refused 413 on /v1/messages before the upstream call`).
 
 Detection runs in one worker thread, one request at a time. While one large request is checked,
