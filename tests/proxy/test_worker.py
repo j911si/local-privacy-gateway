@@ -315,9 +315,11 @@ async def test_an_exception_in_the_check_sends_nothing_and_frees_the_slot(
     gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     run = gateway._pipeline.run
+    reached: list[bool] = []
 
     def broken(text: str, *args: Any) -> Any:
         if "defekt" in text:
+            reached.append(True)
             raise RuntimeError("synthetic")
         return run(text, *args)
 
@@ -331,6 +333,7 @@ async def test_an_exception_in_the_check_sends_nothing_and_frees_the_slot(
     left = stored_sessions(gateway)
     later = await Call(app, _body("hallo"), KEY_A).done()
 
+    assert reached
     assert failed.status == 500
     assert MAIL not in failed.text
     assert left == 0
@@ -653,7 +656,10 @@ async def test_a_stream_the_client_never_reads_leaves_no_session(
 async def test_nothing_is_sent_when_the_request_session_cannot_be_purged(
     gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    reached: list[str] = []
+
     def broken(self: Vault, session_id: str) -> None:
+        reached.append(session_id)
         raise RuntimeError("synthetic")
 
     monkeypatch.setattr(Vault, "purge", broken)
@@ -662,6 +668,7 @@ async def test_nothing_is_sent_when_the_request_session_cannot_be_purged(
     with pytest.raises(RuntimeError, match="check failed: RuntimeError"):
         await call.done()
 
+    assert reached
     assert call.status == 500
     assert upstream.sent == []
 
@@ -768,11 +775,14 @@ async def test_each_piece_is_audited_on_disk_before_the_client_gets_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("line", ["request", "restore"])
 @pytest.mark.parametrize("stream", [False, True])
 async def test_an_answer_whose_audit_line_fails_is_held_back(
-    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stream: bool, line: str,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     closed: list[bool] = []
+    reached: list[bool] = []
 
     class Body(httpx.AsyncByteStream):
         async def __aiter__(self) -> AsyncIterator[bytes]:
@@ -784,22 +794,29 @@ async def test_an_answer_whose_audit_line_fails_is_held_back(
         async def aclose(self) -> None:
             closed.append(True)
 
-    def refused(path: Path) -> None:
+    def refused(*args: Any) -> None:
+        reached.append(True)
         raise PermissionError("synthetic")
 
     async def answer() -> httpx.Response:
-        monkeypatch.setattr(audit_module, "refuse_remote_location", refused)
+        if line == "request":
+            monkeypatch.setattr(audit_module, "refuse_remote_location", refused)
+        else:
+            monkeypatch.setattr(audit_module.AuditBatch, "flush", refused)
         return httpx.Response(200, stream=Body())
 
     upstream = Upstream()
     upstream.reply = lambda sent: answer()
     call = Call(_app(gateway, upstream, tmp_path), _body(f"Konto {IBAN}", stream=stream), KEY_A)
-    with pytest.raises(PermissionError):
+    with pytest.raises(RuntimeError, match="audit line not written") as caught:
         await call.done()
 
+    assert reached
+    assert "synthetic" not in "".join(traceback.format_exception(caught.value)) + caplog.text
     assert len(upstream.sent) == 1
     assert IBAN not in call.text
     assert closed
+    assert len(entries(tmp_path / "audit")) == (0 if line == "request" else 1)
 
 
 @pytest.mark.asyncio
@@ -820,16 +837,154 @@ async def test_a_cancelled_request_still_gets_its_audit_lines(
     queued = Call(app, _body("x"), KEY_A, query="x=2")
     for _ in range(20):
         await asyncio.sleep(0)
-    for call in (running, queued):
-        call.task.cancel()
-    await asyncio.wait([running.task, queued.task], timeout=WAIT_S)
+    waiting = []
+    for _ in range(2):
+        for call in (running, queued):
+            call.task.cancel()
+        await asyncio.sleep(0.05)
+        waiting.append(not running.task.done() and not queued.task.done())
     hold.gate.set()
-    async with asyncio.timeout(WAIT_S):
-        while len(entries(tmp_path / "audit")) < 3:
-            await asyncio.sleep(0.01)
+    done, _ = await asyncio.wait([running.task, queued.task], timeout=WAIT_S)
 
+    assert waiting == [True, True]
+    assert len(done) == 2 and running.task.cancelled() and queued.task.cancelled()
     assert first.status == 200
     assert [entry["verdict"] for entry in entries(tmp_path / "audit")][1:] == ["blocked"] * 2
+
+
+@pytest.mark.asyncio
+async def test_a_failed_audit_line_of_a_cancelled_request_is_reported_without_its_text(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    app = _app(gateway, Upstream(), tmp_path)
+
+    def broken(path: Path) -> None:
+        hold.block()
+        raise OSError(f"synthetic {MAIL}")
+
+    monkeypatch.setattr(audit_module, "refuse_remote_location", broken)
+    call = Call(app, _body("x"), KEY_A, query="x=1")
+    await hold.reached()
+    call.task.cancel()
+    await asyncio.sleep(0.05)
+    waiting = not call.task.done()
+    hold.gate.set()
+    await asyncio.wait([call.task], timeout=WAIT_S)
+    for _ in range(3):
+        gc.collect()
+        await asyncio.sleep(0.01)
+
+    assert waiting and call.task.cancelled()
+    assert "audit writes failed: 2" in caplog.text
+    assert "never retrieved" not in caplog.text
+    assert "synthetic" not in caplog.text and MAIL not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_a_failed_audit_line_does_not_stop_the_other_one(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def broken(*args: Any, **fields: Any) -> None:
+        raise OSError("synthetic")
+
+    monkeypatch.setattr(gateway.audit, "proxy_request", broken)
+    upstream = Upstream()
+    call = Call(_app(gateway, upstream, tmp_path), _body("hallo"), KEY_A)
+    with pytest.raises(RuntimeError, match="audit line not written"):
+        await call.done()
+
+    assert len(upstream.sent) == 1
+    assert [entry["verdict"] for entry in entries(tmp_path / "audit")] == ["ok"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refusal", ["in a slot", "before a slot"])
+@pytest.mark.parametrize("slots", [1, 128])
+async def test_a_blocked_audit_log_holds_requests_back_and_loses_no_line(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
+    refusal: str, slots: int,
+) -> None:
+    submitted: list[int] = []
+    submit = server.ThreadPoolExecutor.submit
+
+    def counted(self: Any, *args: Any) -> Any:
+        if self._thread_name_prefix == "pgw-audit":
+            submitted.append(1)
+        return submit(self, *args)
+
+    refuse = audit_module.refuse_remote_location
+
+    def slow(path: Path) -> None:
+        hold.block()
+        refuse(path)
+
+    monkeypatch.setattr(server.ThreadPoolExecutor, "submit", counted)
+    monkeypatch.setattr(audit_module, "refuse_remote_location", slow)
+    upstream = Upstream()
+    app = _app(gateway, upstream, tmp_path, max_concurrent=slots)
+    if refusal == "in a slot":
+        calls = [Call(app, _body("x"), KEY_A, query="x=1") for _ in range(300)]
+        most = slots
+    else:
+        big = ((b"content-length", b"999999999999"),)
+        calls = [Call(app, _body("x"), KEY_A, extra=big) for _ in range(300)]
+        most = 64
+    await hold.reached()
+    for _ in range(200):
+        await asyncio.sleep(0)
+    pending = len(submitted)
+    started = time.perf_counter()
+    health = await Call(app, None, method="GET", path="/health").done()
+    took = time.perf_counter() - started
+    hold.gate.set()
+    for call in calls:
+        await call.done()
+
+    assert pending == most
+    assert health.status == 200 and took < 0.25
+    assert {call.status for call in calls} == {400 if refusal == "in a slot" else 413}
+    assert len(entries(tmp_path / "audit")) == 300
+    assert upstream.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_worker_job_does_not_see_the_audit_lines_held_for_a_request() -> None:
+    """Python 3.14 can start a thread with the context of the request that started it."""
+    worker = server.ThreadPoolExecutor(max_workers=1)
+    worker.submit(server._held.set, object()).result()
+
+    assert worker.submit(server._held.get).result() is not None
+    assert await server._in_worker(worker, server._held.get) is None
+    worker.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_the_gateway_stays_taken_until_the_audit_lines_are_written(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    monkeypatch.setattr(server, "STOP_WAIT_S", 0.05)
+    app = _app(gateway, Upstream(), tmp_path)
+    refuse = audit_module.refuse_remote_location
+
+    def slow(path: Path) -> None:
+        hold.block()
+        refuse(path)
+
+    async with app.router.lifespan_context(app):
+        monkeypatch.setattr(audit_module, "refuse_remote_location", slow)
+        call = Call(app, _body("x"), KEY_A, query="x=1")
+        await hold.reached()
+    taken = gateway._served
+    hold.gate.set()
+    await call.done()
+    app.state.worker.shutdown()
+
+    assert taken
+    assert "shutdown: still" in caplog.text
+    assert not gateway._served and gateway._vault is None
+    assert len(entries(tmp_path / "audit")) == 1
 
 
 @pytest.mark.asyncio
