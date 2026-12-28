@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import errno
 import os
 import sqlite3
 import subprocess
@@ -486,7 +487,7 @@ def test_a_leading_separator_works_with_messages_in_a_file(
 
 
 @pytest.mark.posix_only
-@pytest.mark.parametrize("args", [(), ("classes", "--bad"), ("vault", "purge")])
+@pytest.mark.parametrize("args", [(), ("classes", "--bad"), ("vault", "purge"), ("validate", "--bad")])
 def test_a_wrong_call_with_closed_standard_error_shows_the_usage(
     gateway_env: dict[str, str], args: tuple[str, ...]
 ) -> None:
@@ -496,6 +497,184 @@ def test_a_wrong_call_with_closed_standard_error_shows_the_usage(
     )  # fmt: skip
     assert result.returncode == 2
     assert result.stdout.startswith("usage: ")
+
+
+@pytest.mark.parametrize(
+    ("args", "content"),
+    [
+        (("validate", "in.txt", "--bad"), b"kein Fund"),
+        (("validate", "-", "--bad"), b"kein Fund"),
+        (("validate", "-", "--config", "missing.toml"), b"kein Fund"),
+        (("validate", "in.txt"), b"no UTF-8: \xff"),
+        (("classes", "--bad"), b"another file"),
+        (("classes", "--config", "missing.toml"), b"another file"),
+        (("vault", "purge"), b"another file"),
+    ],
+)
+def test_no_message_of_the_other_commands_overwrites_a_file(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...], content: bytes
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_bytes(content)
+    with source.open("rb") as stdin:
+        result = _pgw_with_messages_in(gateway_env, source, *args, stdin=stdin, cwd=tmp_path)
+    assert result.returncode in (1, 2)
+    assert source.read_bytes() == content
+
+
+@pytest.mark.parametrize(
+    "args",
+    [(), ("restore", "--", "in.txt"), ("--", "restore", "in.txt"), ("--", "classes", "--bad")],
+)
+def test_a_wrong_call_is_appended_to_a_log(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    log = tmp_path / "log"
+    log.write_text("old\n", encoding="utf-8")
+    with log.open("rb") as unused, log.open("ab") as messages:
+        if os.name == "posix":
+            messages.seek(0)  # where `2>>log` of a shell starts, unlike open()
+        result = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args], env={**os.environ, **gateway_env},
+            stdin=unused, stderr=messages, check=False,
+        )  # fmt: skip
+    assert result.returncode == 2
+    text = log.read_text(encoding="utf-8")
+    assert text.startswith("old\nusage: ")
+    assert "error: " in text
+
+
+@pytest.mark.posix_only
+def test_a_leading_separator_keeps_the_session_id_off_standard_output(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text("kein Fund", encoding="utf-8")
+    script = 'exec "$0" -m privacy_gateway.cli -- pseudonymize "$1" 2>&-'
+    result = subprocess.run(
+        ["sh", "-c", script, sys.executable, str(source)], env={**os.environ, **gateway_env},
+        stdout=subprocess.PIPE, encoding="utf-8", check=False,
+    )  # fmt: skip
+    assert (result.returncode, result.stdout) == (0, "kein Fund")
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("existing", [False, True])
+def test_an_output_that_does_not_fit_keeps_the_old_content(
+    gateway_env: dict[str, str], tmp_path: Path, existing: bool
+) -> None:
+    import resource
+
+    source, saved, session = (tmp_path / name for name in ("in.txt", "saved.txt", "sid"))
+    source.write_text("kein Fund. " * 30_000, encoding="utf-8")
+    if existing:
+        saved.write_text("before", encoding="utf-8")
+        session.write_text("old", encoding="utf-8")
+    result = subprocess.run(
+        [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", str(source), "--out", str(saved), "--session-file", str(session)],
+        env={**os.environ, **gateway_env}, capture_output=True, encoding="utf-8", check=False,
+        preexec_fn=lambda: resource.setrlimit(resource.RLIMIT_FSIZE, (200_000, 200_000)),
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "error: " in result.stderr
+    left = [path.read_text(encoding="utf-8") for path in (saved, session) if path.exists()]
+    assert left == (["before", "old"] if existing else [])
+
+
+@pytest.mark.parametrize("failing", [1, 2])
+@pytest.mark.parametrize("existing", [False, True])
+def test_neither_output_is_replaced_when_the_disk_is_full(
+    gateway_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str], existing: bool, failing: int,
+) -> None:  # fmt: skip
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+    source, saved, session = (tmp_path / name for name in ("in.txt", "saved.txt", "sid"))
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    if existing:
+        saved.write_text("before", encoding="utf-8")
+        session.write_text("old", encoding="utf-8")
+    calls = []
+
+    def full(descriptor: int) -> None:
+        calls.append(descriptor)
+        if len(calls) == failing:
+            raise OSError(errno.ENOSPC, "synthetic")
+
+    monkeypatch.setattr("privacy_gateway.cli.os.fsync", full)
+    files = ["--out", str(saved), "--session-file", str(session)]
+    assert main(["pseudonymize", str(source), *files]) == 1
+    assert "synthetic" in capsys.readouterr().err
+    left = [path.read_text(encoding="utf-8") for path in (saved, session) if path.exists()]
+    assert left == (["before", "old"] if existing else [])
+
+
+def test_a_replaced_file_keeps_its_identity_and_nothing_of_a_longer_content(tmp_path: Path) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("before", encoding="utf-8")
+    old = os.stat(saved)
+    for text in ("a longer content", "short", ""):
+        _write_private(saved, text)
+        assert saved.read_text(encoding="utf-8") == text
+    assert os.path.samestat(old, os.stat(saved))
+
+
+@pytest.mark.parametrize("role", ["input", "stdin", "--out", "new --out", "stdout", "--session-file"])
+def test_the_audit_log_is_neither_input_nor_output(
+    gateway_env: dict[str, str], tmp_path: Path, role: str
+) -> None:
+    source, log = tmp_path / "in.txt", tmp_path / "log"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    if role != "new --out":
+        log.write_text("before", encoding="utf-8")
+    env = {**os.environ, **gateway_env, "PGW_AUDIT_LOG": str(log)}
+    given = {"input": [str(log)], "stdin": ["-"]}.get(role, [str(source)])
+    option = role.removeprefix("new ")
+    args = ["pseudonymize", *given, *([option, str(log)] if option.startswith("--") else [])]
+    with (log if role != "new --out" else source).open("rb") as stdin, (
+        log if role == "stdout" else tmp_path / "other"
+    ).open("ab") as stdout:
+        result = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args], env=env, stdin=stdin,
+            stdout=stdout, stderr=subprocess.PIPE, encoding="utf-8", check=False,
+        )  # fmt: skip
+    assert result.returncode == 1, result.stderr
+    assert "audit log" in result.stderr
+    assert log.exists() is (role != "new --out")
+    assert role == "new --out" or log.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.parametrize("end", ["/", "/."])
+@pytest.mark.parametrize("option", ["--out", "--session-file"])
+def test_an_output_named_like_a_folder_does_not_replace_a_file(
+    gateway_env: dict[str, str], tmp_path: Path, option: str, end: str
+) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("before", encoding="utf-8")
+    result = run(gateway_env, "pseudonymize", option, f"{saved}{end}", stdin=f"IBAN {IBAN}")
+    assert result.returncode == 2
+    assert "names a folder" in result.stderr
+    args = ("pseudonymize", option, f"{saved}{end}")
+    assert _pgw_with_messages_in(gateway_env, saved, *args, mode="ab").returncode == 2
+    assert saved.read_text(encoding="utf-8") == "before"
+
+
+@pytest.mark.posix_only
+def test_a_session_pipe_without_write_permission_keeps_the_existing_output(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    if os.geteuid() == 0:
+        pytest.skip("root may write to every pipe")
+    saved, session = tmp_path / "saved.txt", tmp_path / "sid"
+    saved.write_text("before", encoding="utf-8")
+    os.mkfifo(session, 0o400)
+    result = run(
+        gateway_env, "pseudonymize", "--out", str(saved), "--session-file", str(session),
+        stdin=f"IBAN {IBAN}",
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert "not writable" in result.stderr
+    assert saved.read_text(encoding="utf-8") == "before"
 
 
 FSTAT_FAILS = """
@@ -525,6 +704,23 @@ def test_a_stream_that_cannot_be_inspected_gets_no_message(
         )  # fmt: skip
     assert result.returncode in (1, 2)
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+@pytest.mark.posix_only
+def test_a_session_pipe_is_not_awaited_when_the_messages_cannot_be_checked_any_more(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    os.mkfifo(tmp_path / "sid")  # nobody reads it
+    script = FSTAT_FAILS.replace("== broken", "== broken and os.path.exists('out.txt')")
+    with (tmp_path / "log").open("wb") as messages:
+        result = subprocess.run(
+            [sys.executable, "-c", script, "2", "pseudonymize", "--out", "out.txt", "--session-file", "sid"],
+            cwd=tmp_path, env={**os.environ, **gateway_env}, input=b"kein Fund", stderr=messages,
+            check=False, timeout=20,
+        )  # fmt: skip
+    assert result.returncode == 1
+    assert (tmp_path / "out.txt").read_text(encoding="utf-8") == "kein Fund"
+    assert (tmp_path / "log").read_bytes() == b""
 
 
 def test_an_uninspectable_input_is_still_reported_outside_a_file(gateway_env: dict[str, str]) -> None:
@@ -625,7 +821,7 @@ def test_two_named_pipes_are_written_one_after_the_other(
 
 
 @pytest.mark.posix_only
-@pytest.mark.parametrize("becomes", ["input", "other", "pipe", "missing"])
+@pytest.mark.parametrize("becomes", ["input", "other", "pipe", "data", "missing"])
 def test_a_session_pipe_that_is_replaced_during_the_output_gets_nothing(
     gateway_env: dict[str, str], tmp_path: Path, becomes: str
 ) -> None:
@@ -636,8 +832,8 @@ def test_a_session_pipe_that_is_replaced_during_the_output_gets_nothing(
     os.mkfifo(data)
     os.mkfifo(session)
     os.mkfifo(tmp_path / "pipe")
-    listening = os.open(tmp_path / "pipe", os.O_RDONLY | os.O_NONBLOCK)
-    targets = {"input": source, "other": other, "pipe": tmp_path / "pipe"}
+    listening = os.open(data if becomes == "data" else tmp_path / "pipe", os.O_RDONLY | os.O_NONBLOCK)
+    targets = {"input": source, "other": other, "pipe": tmp_path / "pipe", "data": data}
     with subprocess.Popen(
         [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", str(source), "--out", str(data), "--session-file", str(session)],
         env={**os.environ, **gateway_env}, stderr=subprocess.PIPE, encoding="utf-8",

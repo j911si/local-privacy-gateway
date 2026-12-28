@@ -461,7 +461,8 @@ pgw pseudonymize [FILE|-] [--config PATH] [--out PATH] [--session-file PATH]
 Writes the pseudonymized text to stdout or `--out`. The session id always goes to stderr;
 `--session-file` additionally writes it to a file. On Linux and macOS a new file gets mode
 `0600` (less what the umask removes) and an existing file keeps its mode. An output that is the
-input file is refused, also through a link or `>> file`.
+input file is refused, also through a link or `>> file`, and so is an audit log that is the input or
+an output. The [known limits](#known-limits) name what `pgw` cannot protect.
 
 ```bash
 uv run pgw pseudonymize letter.txt --out letter.safe.txt --session-file sid.txt --report text
@@ -1551,6 +1552,24 @@ Supporting properties:
   so that the same value gets the same token whatever its line ending is. A value the library or the
   proxy stored with other line breaks takes over those of the file when `pgw restore` writes a CRLF
   or CR file.
+- **Files the shell opens.** `> file` empties the file before `pgw` starts. `1<>file` lets `pgw` write
+  over the content, for example the text of `--help`. `>> file 2>&1` puts the session id into the same
+  file as the output. `2<>file` on a file that is neither input nor output is written over by messages
+  of `pseudonymize` and `restore`.
+- **Dropped messages.** If standard error is a file, the message about a wrong call can be missing, for
+  example with `pgw pseudonymize in.txt --report log 2>>log`, where `log` could be an input. Exit code 2
+  remains.
+- **Replacing files.** `--out` and `--session-file` are replaced in place, so that permissions and links
+  stay. `pgw` secures the space first, but if the process is killed or the computer stops in between,
+  an old file can end with a part of the new content, or hold a mixture of both. On copy-on-write or
+  compressing file systems, and for files with holes, the disk can still fill up during the
+  replacement. After an error an empty session file can stay, for example behind a dangling link.
+- **`pgw` inside a Python program.** If the program replaces the standard streams, the checks of
+  redirected files do not always apply.
+- **Damaged vault data.** Not every damage is detected: unexpected but valid JSON is accepted, damaged
+  session data can appear in `vault list` or an error message, and a damaged revision number ends in a
+  traceback.
+- **Python 3.12.0 on Windows** can refuse files on FAT32 or exFAT drives. Use 3.12.1 or later.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
 - **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
