@@ -356,8 +356,8 @@ def main(argv: list[str] | None = None) -> int:
         if args is None:  # a wrong call: any word can be a path
             possible = [part for word in words for part in (word, word.partition("=")[2])]
             held.release(_errors_go_to(possible, _reads_stdin(words)))
-        else:
-            held.release(_messages_hit(args))
+        else:  # `-- classes` gets here too and names no output
+            held.release(args.command in FILE_COMMANDS and _messages_hit(args))
 
 
 def _messages_wait(words: Sequence[str]) -> bool:

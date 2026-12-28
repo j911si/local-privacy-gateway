@@ -473,6 +473,18 @@ def test_a_wrong_call_is_reported_in_a_log_that_is_no_input(
     assert log.read_text(encoding="utf-8").startswith("old\nusage: ")
 
 
+@pytest.mark.parametrize("args", [("--", "classes"), ("--", "validate", "-")])
+def test_a_leading_separator_works_with_messages_in_a_file(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text("kein Fund", encoding="utf-8")
+    with source.open("rb") as stdin:
+        result = _pgw_with_messages_in(gateway_env, source, *args, stdin=stdin)
+    assert result.returncode == 0
+    assert source.read_text(encoding="utf-8") == "kein Fund"
+
+
 @pytest.mark.posix_only
 @pytest.mark.parametrize("args", [(), ("classes", "--bad"), ("vault", "purge")])
 def test_a_wrong_call_with_closed_standard_error_shows_the_usage(
