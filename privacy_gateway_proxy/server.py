@@ -97,7 +97,7 @@ ERROR_TYPES = frozenset(
 )
 MAX_ERROR_BODY = 64 * 1024
 PURGE_RETRY_S = 60.0
-ENTRANCE = 64
+AUDIT_JOBS = 64
 _claim = threading.Lock()
 
 
@@ -126,10 +126,8 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     # Writes the audit lines of the event loop. Each write makes some forty system calls, and next
     # to a running check every one of them waits for the interpreter lock. It gets value-free
     # arguments only. Never shut down: the end of the process waits for its queue.
-    # That queue is bounded by who may add to it: a request that waits for a slot or is refused
-    # before it has one holds a place at the entrance, any other holds its slot until its lines
-    # are written, and an answer writes one batch at a time.
-    entrance = asyncio.Semaphore(ENTRANCE)
+    # `audit_room` bounds that queue. Who finds no room waits with its lines, none is dropped.
+    audit_room = asyncio.Semaphore(AUDIT_JOBS)
     auditor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pgw-audit")
     _refuse_locations(settings, gateway)
     trail = RequestAuditLog(audit_dir_for(settings))
@@ -152,30 +150,18 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
 
     async def proxy(request: Request) -> Response:
         nonlocal purging
-        await entrance.acquire()
-        inside = True
-
-        def leave() -> None:
-            nonlocal inside
-            if inside:
-                inside = False
-                entrance.release()
-
-        held = _HeldAudit(auditor)
+        held = _HeldAudit(auditor, audit_room)
         token = _held.set(held)
         try:
             return await _dispatch(
                 request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals,
-                worker, leave,
+                worker,
             )
         finally:
             _held.reset(token)
             if sessions.unpurged and (purging is None or purging.done()):
                 purging = asyncio.create_task(purge_later())
-            try:
-                await held.flush()
-            finally:
-                leave()
+            await held.flush()
 
     @asynccontextmanager
     async def lifespan(app: Starlette) -> AsyncIterator[None]:
@@ -224,8 +210,9 @@ class _HeldAudit:
     Holds bound log methods with value-free arguments, never a session or a mapping.
     """
 
-    def __init__(self, auditor: ThreadPoolExecutor) -> None:
+    def __init__(self, auditor: ThreadPoolExecutor, room: asyncio.Semaphore) -> None:
         self._auditor = auditor
+        self._room = room
         self._writes: list[Callable[[], Any]] = []
 
     def add(self, write: Callable[..., Any], *args: Any, **fields: Any) -> None:
@@ -246,14 +233,18 @@ class _HeldAudit:
                     failed += 1
             return failed
 
+        async def in_turn() -> int:
+            async with self._room:
+                return await asyncio.wrap_future(self._auditor.submit(run))
+
         cancelled: asyncio.CancelledError | None = None
-        future = asyncio.wrap_future(self._auditor.submit(run))
-        while not future.done():
+        writing = asyncio.create_task(in_turn())
+        while not writing.done():
             try:
-                await asyncio.wait([future])
+                await asyncio.wait([writing])
             except asyncio.CancelledError as exc:
                 cancelled = exc
-        failed = future.result()
+        failed = writing.result()
         if failed:
             logging.getLogger("privacy_gateway_proxy").warning("audit writes failed: %d", failed)
         if cancelled is not None:
@@ -418,7 +409,6 @@ async def _dispatch(
     slots: asyncio.Semaphore,
     refusals: RefusalThrottle,
     worker: ThreadPoolExecutor,
-    leave: Callable[[], None],
 ) -> Response:
     """Auth, size limit and admission; the request holds a slot until its upstream call starts."""
     logged = _normal_path(request) or "-"
@@ -446,7 +436,6 @@ async def _dispatch(
         )
         response.headers["retry-after"] = RETRY_AFTER_S
         return response
-    leave()
     released = False
 
     def release_slot() -> None:

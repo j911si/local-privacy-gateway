@@ -14,9 +14,9 @@ All notable changes to this project are documented in this file. The format foll
 - The proxy writes the audit lines of streamed answers and refused requests in a second thread. The
   restore lines of a piece are in the file before the piece is sent; if they cannot be written, the
   piece is held back. The line about a restored tool call still follows after the call was sent.
-  The queue of that thread is bounded, and no line is dropped: requests wait instead. If a line cannot
-  be written, the service log gets the number of failed writes without their text. A cancelled
-  request waits until its lines are written.
+  That thread has room for 64 jobs; further requests wait with their lines, none is dropped for lack
+  of room. Every write is tried once, also for a cancelled request. The service log gets the number
+  of failed writes without their text.
 - An answer is restored from the mappings the session had when its request was cleared for sending.
 - A session without a key is purged from the vault before its request goes upstream. If the purge
   fails, nothing is sent, and the proxy tries again before the next check, once a minute and on

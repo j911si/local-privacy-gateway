@@ -794,15 +794,22 @@ async def test_an_answer_whose_audit_line_fails_is_held_back(
         async def aclose(self) -> None:
             closed.append(True)
 
+    append = audit_module.AuditLog._append
+
     def refused(*args: Any) -> None:
         reached.append(True)
         raise PermissionError("synthetic")
+
+    def no_restore(log: Any, lines: str) -> None:
+        if '"event": "restore"' in lines:
+            refused()
+        append(log, lines)
 
     async def answer() -> httpx.Response:
         if line == "request":
             monkeypatch.setattr(audit_module, "refuse_remote_location", refused)
         else:
-            monkeypatch.setattr(audit_module.AuditBatch, "flush", refused)
+            monkeypatch.setattr(audit_module.AuditLog, "_append", no_restore)
         return httpx.Response(200, stream=Body())
 
     upstream = Upstream()
@@ -811,7 +818,7 @@ async def test_an_answer_whose_audit_line_fails_is_held_back(
     with pytest.raises(RuntimeError, match="audit line not written") as caught:
         await call.done()
 
-    assert reached
+    assert len(reached) == (2 if line == "request" else 1)  # each line is tried once
     assert "synthetic" not in "".join(traceback.format_exception(caught.value)) + caplog.text
     assert len(upstream.sent) == 1
     assert IBAN not in call.text
@@ -925,7 +932,7 @@ async def test_a_blocked_audit_log_holds_requests_back_and_loses_no_line(
     app = _app(gateway, upstream, tmp_path, max_concurrent=slots)
     if refusal == "in a slot":
         calls = [Call(app, _body("x"), KEY_A, query="x=1") for _ in range(300)]
-        most = slots
+        most = min(slots, 64)
     else:
         big = ((b"content-length", b"999999999999"),)
         calls = [Call(app, _body("x"), KEY_A, extra=big) for _ in range(300)]
@@ -946,6 +953,52 @@ async def test_a_blocked_audit_log_holds_requests_back_and_loses_no_line(
     assert {call.status for call in calls} == {400 if refusal == "in a slot" else 413}
     assert len(entries(tmp_path / "audit")) == 300
     assert upstream.sent == []
+
+
+@pytest.mark.asyncio
+async def test_failed_upstream_calls_do_not_fill_the_audit_queue(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold
+) -> None:
+    """These lines are written after the slot is free; cancelled while waiting, none is lost."""
+    monkeypatch.setattr(server, "AUDIT_JOBS", 4)
+    refuse = audit_module.refuse_remote_location
+    submitted: list[int] = []
+    submit = server.ThreadPoolExecutor.submit
+
+    def counted(self: Any, *args: Any) -> Any:
+        if self._thread_name_prefix == "pgw-audit":
+            submitted.append(1)
+        return submit(self, *args)
+
+    def slow(path: Path) -> None:
+        if threading.current_thread().name.startswith("pgw-audit"):
+            hold.block()
+        refuse(path)
+
+    async def unreachable() -> httpx.Response:
+        raise httpx.ConnectError("synthetic")
+
+    monkeypatch.setattr(server.ThreadPoolExecutor, "submit", counted)
+    monkeypatch.setattr(audit_module, "refuse_remote_location", slow)
+    upstream = Upstream()
+    upstream.reply = lambda sent: unreachable()
+    app = _app(gateway, upstream, tmp_path, max_concurrent=1)
+    calls = [Call(app, _body("hallo"), KEY_A) for _ in range(20)]
+    async with asyncio.timeout(WAIT_S):
+        while len(upstream.sent) < 20:
+            await asyncio.sleep(0.01)
+    await asyncio.sleep(0.05)
+    pending = len(submitted)
+    calls[-1].task.cancel()
+    await asyncio.sleep(0.05)
+    waiting = not calls[-1].task.done()
+    hold.gate.set()
+    await asyncio.wait([call.task for call in calls], timeout=WAIT_S)
+
+    assert pending == 4
+    assert waiting and calls[-1].task.cancelled()
+    assert {call.status for call in calls[:-1]} == {502}
+    assert [entry["verdict"] for entry in entries(tmp_path / "audit")] == ["error"] * 20
 
 
 @pytest.mark.asyncio

@@ -1222,10 +1222,9 @@ raised to 900 (with the default of 10 s a large body can end in 503 instead):
 | one answer streams, 50 pieces per second | 0.14 s | 0.52 s |
 
 Before 0.2.4 `/health` and the stream stood still for the whole check. Larger texts cause longer
-waits. The audit lines of the event loop are written by a second thread. No line is dropped when the
-disk is slow: a request keeps its slot until its lines are written, at most 64 requests at a time
-wait for a slot or are refused without one, and the others wait before their body is read.
-If the disk hangs, they wait without a time limit, and so does a shutdown.
+waits. The audit lines of the event loop are written by a second thread with room for 64 jobs.
+A request that finds no room waits with its lines until there is some; no line is dropped for lack
+of room. If the disk hangs, these requests and the end of the process wait without a time limit.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.
