@@ -27,13 +27,11 @@ BLOCKED = "blocked"
 ERROR_TYPE = "privacy_gateway_tool_restore_denied"
 AUDIT_PREFIX = "tool-restore"
 AUDIT_EVENT = "tool_restore"
-AUDIT_NAME_CHARS = 64
 POLICY_KEYS = frozenset({"rules"})
 RULE_KEYS = frozenset({"tool", "argument", "classes", "target"})
 REQUIRED_RULE_KEYS = frozenset({"tool", "argument", "classes"})
 TARGET_KEYS = frozenset({"argument", "under"})
 TOOL_NAME_RE = re.compile(r"[A-Za-z0-9_-]{1,128}")
-TOOL_NAME_CHAR_RE = re.compile(r"[A-Za-z0-9_-]")
 CLASS_RE = re.compile(r"[A-Z][A-Z0-9_]*")
 _SEGMENT = r"[A-Za-z_][A-Za-z0-9_-]*"
 ARGUMENT_RE = re.compile(rf"{_SEGMENT}(?:\[\*\])*(?:\.{_SEGMENT}(?:\[\*\])*)*")
@@ -105,19 +103,6 @@ def check_settings(
                 )
 
 
-def audit_name(name: Any) -> str:
-    """A tool name safe for the audit: unusual characters escaped, cut to 64 characters."""
-    if not isinstance(name, str):
-        return "\\invalid"
-    if TOOL_NAME_RE.fullmatch(name) and len(name) <= AUDIT_NAME_CHARS:
-        return name
-    escaped = "".join(
-        char if TOOL_NAME_CHAR_RE.fullmatch(char) else f"\\u{ord(char):04x}"
-        for char in name[:AUDIT_NAME_CHARS]
-    )
-    return escaped + ("…" if len(name) > AUDIT_NAME_CHARS else "")
-
-
 class ToolGuard:
     """Restores tool-call placeholders only where a rule allows it, and records each decision."""
 
@@ -186,13 +171,13 @@ class ToolGuard:
             f"does not release (classes: {classes or 'none'})"
         )
 
-    def audit_fields(self, request_id: str | None) -> dict[str, object]:
-        """The `tool_restore` audit fields: names, positions, classes and decisions only."""
+    def audit_fields(self, request_id: str | None, first: int = 0) -> dict[str, object]:
+        """The `tool_restore` audit fields of the decisions from `first` on, without values."""
         return {
             "request_id": request_id,
             "streaming": self.streaming,
             "on_deny": self._on_deny,
-            "entries": self.entries,
+            "entries": self.entries[first:],
         }
 
     def _settle(self, first: int) -> None:
@@ -258,7 +243,8 @@ class ToolGuard:
     def _record(self, name: Any, position: Path, entry: Any, decision: str) -> None:
         self.entries.append(
             {
-                "tool": audit_name(name),
+                # the model chose the name, it may hold a value
+                "tool": name if any(rule.tool == name for rule in self._rules) else "other",
                 "path": format_path(position),
                 "cls": str(entry.data_class),
                 "decision": decision,

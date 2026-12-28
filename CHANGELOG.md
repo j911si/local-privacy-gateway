@@ -13,16 +13,28 @@ All notable changes to this project are documented in this file. The format foll
   measurements.
 - The proxy writes the audit lines of streamed answers and refused requests in a second thread. The
   restore lines of a piece are in the file before the piece is sent; if they cannot be written, the
-  piece is held back. The line about a restored tool call still follows after the call was sent.
+  piece is held back. This now holds for the lines about tool calls too: a streamed answer writes one
+  `tool_restore` record per piece with decisions instead of one at the end, with the same
+  `request_id`.
   That thread has room for 64 jobs; further requests wait with their lines, none is dropped for lack
-  of room. Every write is tried once, also for a cancelled request. The service log gets the number
-  of failed writes without their text.
+  of room. Each of its writes is tried once, also for a cancelled request, and the service log gets
+  the number of failed writes without their text. The lines of a check are written by the thread that
+  checks.
+- A request that is cancelled or fails before it has a line in the request log gets one with
+  `verdict: error`.
+- After SIGTERM running answers have 30 s, then they are cancelled. Before, the proxy waited for them
+  without a limit. It then waits up to 10 s for open requests and names in the service log how many
+  are left. The process ends only after its audit writes are done. `install-launchd` sets
+  `ExitTimeOut` to 60 s.
+- The tool restore log names only tools from your own rules, every other one is `other`. The model
+  chooses the name, so it could hold a protected value.
 - An answer is restored from the mappings the session had when its request was cleared for sending.
 - A session without a key is purged from the vault before its request goes upstream. If the purge
   fails, nothing is sent, and the proxy tries again before the next check, once a minute and on
   shutdown. These attempts can fail too; the session then remains until
   `pgw vault purge --older-than` removes it. Before, an aborted stream could leave such a session in the vault.
-- An error inside a check reaches the service log by exception type only, without its text.
+- An error inside a check reaches the logs only as the name of a built-in, SQLite or own exception
+  type, else as `other`, and without its text.
 - If both a header and the query string carry a finding, the answer is 422 as for the header alone.
 - On shutdown the proxy closes its vault after the checks that are still running.
 - `create_app` refuses a gateway whose vault is already open or that serves another application.
@@ -38,7 +50,11 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 - The proxy checks the query string again after the body, with the values the body contains. Before,
-  a name in `?beta=` that only the body identified as a name went upstream.
+  a name in `?beta=` that only the body identified as a name went upstream. The exact query
+  `beta=true` of Claude Code skips this second check.
+- A lock on the vault by another process no longer blocks it after the lock has ended.
+- If a session without a key cannot be created and its purge fails too, the proxy tries the purge
+  again later and reports the first error.
 - The proxy closes the upstream answer when the client left before the first byte was sent.
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.

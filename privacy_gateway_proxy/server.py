@@ -22,13 +22,15 @@ from pathlib import Path
 from typing import Any, NamedTuple
 from urllib.parse import parse_qsl, unquote
 
+import anyio
 import httpx
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.requests import ClientDisconnect, Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from starlette.routing import Route
 
-from privacy_gateway.audit import RequestAuditLog
+from privacy_gateway.audit import RequestAuditLog, error_code
 from privacy_gateway.locations import refuse_remote_location
 from privacy_gateway.model import ConfigError, LeakageError
 from privacy_gateway.windows_acl import refuse_if_open, refuse_open_folder
@@ -45,6 +47,7 @@ from privacy_gateway_proxy.settings import (
 from privacy_gateway_proxy.transform import TextRef
 
 TRANSFORMED_PATHS = {"/v1/messages", "/v1/messages/count_tokens"}
+CLIENT_QUERY = "beta=true"  # sent by Claude Code with every request
 QUERY_NAMES = frozenset({"beta", "limit", "before_id", "after_id"})
 QUERY_VALUE_RE = re.compile(r"[A-Za-z0-9_.:-]{0,128}")
 CONTENT_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
@@ -128,6 +131,7 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
     # arguments only. Never shut down: the end of the process waits for its queue.
     # `audit_room` bounds that queue. Who finds no room waits with its lines, none is dropped.
     audit_room = asyncio.Semaphore(AUDIT_JOBS)
+    work = _Work(gateway)
     auditor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="pgw-audit")
     _refuse_locations(settings, gateway)
     trail = RequestAuditLog(audit_dir_for(settings))
@@ -150,13 +154,18 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
 
     async def proxy(request: Request) -> Response:
         nonlocal purging
-        held = _HeldAudit(auditor, audit_room)
+        held = _HeldAudit(auditor, audit_room, work)
+        line = _RequestLine(trail)
+        started = time.perf_counter()
         token = _held.set(held)
         try:
             return await _dispatch(
-                request, settings, gateway, upstream, sessions, trail, tool_trail, slots, refusals,
+                request, settings, gateway, upstream, sessions, line, tool_trail, slots, refusals,
                 worker,
             )
+        except BaseException:
+            held.add(line.write_missing, short_path(_normal_path(request) or "-"), started)
+            raise
         finally:
             _held.reset(token)
             if sessions.unpurged and (purging is None or purging.done()):
@@ -168,15 +177,17 @@ def create_app(settings: ProxySettings, gateway: Any, client: httpx.AsyncClient 
         try:
             yield
         finally:
+            work.stopping = True
             if purging is not None:
                 purging.cancel()
-            await _stop_worker(worker, auditor, gateway, sessions)
+            await _stop_worker(worker, gateway, sessions, work)
 
     app = Starlette(
         routes=[
             Route("/health", health, methods=["GET"]),
             Route("/{path:path}", proxy, methods=PROXY_METHODS),
         ],
+        middleware=[Middleware(_CountedRequests, work=work)],
         lifespan=lifespan,
     )
     app.state.settings = settings
@@ -204,15 +215,76 @@ class _Sessions(OrderedDict[str, Any]):
         self.unpurged: list[str] = []
 
 
+class _Work:
+    """What still runs. The gateway is free once its vault is closed and no request is open."""
+
+    def __init__(self, gateway: Any) -> None:
+        self._gateway = gateway
+        self.requests = 0
+        self.writes = 0
+        self.stopping = False
+        self.closed = False
+
+    def settle(self) -> None:
+        """Free the gateway once; the last request (event loop) or the close (worker) does it."""
+        with _claim:
+            if self.closed and not self.requests and self._gateway is not None:
+                self._gateway._served = False
+                self._gateway = None
+
+
+class _CountedRequests:
+    """Counts each request until its answer is sent and audited; refuses new ones at the end."""
+
+    def __init__(self, app: Any, work: _Work) -> None:
+        self._app = app
+        self._work = work
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] != "http" or scope["path"] == "/health":
+            await self._app(scope, receive, send)
+            return
+        if self._work.stopping:
+            _warn_refused(503, scope["path"])
+            answer = _error("privacy_gateway_busy", "the proxy is shutting down", 503)
+            await answer(scope, receive, send)
+            return
+        self._work.requests += 1
+        try:
+            await self._app(scope, receive, send)
+        finally:
+            self._work.requests -= 1
+            self._work.settle()
+
+
+class _RequestLine:
+    """The request log for one request; both threads see here whether its line was tried."""
+
+    def __init__(self, trail: RequestAuditLog) -> None:
+        self._trail = trail
+        self.key = "-"
+        self.tried = False
+
+    def write(self, event: str, fields: dict[str, object]) -> None:
+        self.tried = True
+        self._trail.write(event, fields)
+
+    def write_missing(self, path: str, started: float) -> None:
+        """The line of a request that was cancelled or failed before it had one."""
+        if not self.tried:
+            _record(self, self.key, path, False, started, "error", "ok", [], None)
+
+
 class _HeldAudit:
     """Audit writes of one request, finished by the audit thread before its answer goes on.
 
     Holds bound log methods with value-free arguments, never a session or a mapping.
     """
 
-    def __init__(self, auditor: ThreadPoolExecutor, room: asyncio.Semaphore) -> None:
+    def __init__(self, auditor: ThreadPoolExecutor, room: asyncio.Semaphore, work: _Work) -> None:
         self._auditor = auditor
         self._room = room
+        self._work = work
         self._writes: list[Callable[[], Any]] = []
 
     def add(self, write: Callable[..., Any], *args: Any, **fields: Any) -> None:
@@ -235,15 +307,20 @@ class _HeldAudit:
 
         async def in_turn() -> int:
             async with self._room:
-                return await asyncio.wrap_future(self._auditor.submit(run))
+                # an empty context: from Python 3.14 on a thread may inherit the one of a request
+                return await asyncio.wrap_future(self._auditor.submit(Context().run, run))
 
         cancelled: asyncio.CancelledError | None = None
+        self._work.writes += len(writes)
         writing = asyncio.create_task(in_turn())
-        while not writing.done():
-            try:
-                await asyncio.wait([writing])
-            except asyncio.CancelledError as exc:
-                cancelled = exc
+        # Starlette ends a stream through anyio, which cancels again on every turn of the loop
+        with anyio.CancelScope(shield=True):
+            while not writing.done():
+                try:
+                    await asyncio.wait([writing])
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+        self._work.writes -= len(writes)
         failed = writing.result()
         if failed:
             logging.getLogger("privacy_gateway_proxy").warning("audit writes failed: %d", failed)
@@ -269,15 +346,15 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
     """Run `job` in the worker thread; a cancelled caller still waits until its turn has ended.
 
     So the slot it frees afterwards is no longer in use, neither by the job nor in the queue.
-    A job that fails is reported by exception type only, because the text may quote content.
+    A job that fails is reported by a fixed code only, because the text may quote content.
     """
     cancelled: asyncio.CancelledError | None = None
 
     def unless_cancelled() -> tuple[Any, str | None]:
         try:
             return (job(*args) if cancelled is None else None), None
-        except Exception as exc:  # noqa: BLE001 - by type only
-            return None, type(exc).__name__
+        except Exception as exc:  # noqa: BLE001 - by code only
+            return None, error_code(exc)
 
     # an empty context: from Python 3.14 on a thread may inherit the one of a request
     future = asyncio.wrap_future(worker.submit(Context().run, unless_cancelled))
@@ -295,11 +372,12 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
 
 
 async def _stop_worker(
-    worker: ThreadPoolExecutor, auditor: ThreadPoolExecutor, gateway: Any, sessions: _Sessions
+    worker: ThreadPoolExecutor, gateway: Any, sessions: _Sessions, work: _Work
 ) -> None:
     """Close the vault in the thread that opened it, after the queued jobs, and end the thread.
 
-    The gateway is free for another application once the queued audit lines are written, too.
+    Then wait for the open requests. What is left after STOP_WAIT_S is reported, and the wait goes
+    on: uvicorn ends the process by signal as soon as this returns, whatever a thread still writes.
     """
 
     def close() -> str | None:
@@ -308,21 +386,31 @@ async def _stop_worker(
                 _purge_left(gateway, sessions)
             finally:
                 gateway.close()
-        except Exception as exc:  # noqa: BLE001 - by type only, its text may quote content
-            return type(exc).__name__
-        auditor.submit(int).result()
-        gateway._served = False
+        except Exception as exc:  # noqa: BLE001 - by code only, its text may quote content
+            return error_code(exc)
+        work.closed = True
+        work.settle()
         return None
 
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + STOP_WAIT_S
     closing = asyncio.wrap_future(worker.submit(close))
     worker.shutdown(wait=False)  # queued jobs still run, new ones are refused
-    # not cancelled by the timeout: a check that takes longer is still followed by the close
     done, _ = await asyncio.wait([closing], timeout=STOP_WAIT_S)
     error = closing.result() if done else "still checking"
     if error is not None:
         logging.getLogger("privacy_gateway_proxy").warning(
             "vault not closed at shutdown: %s", error
         )
+    while work.requests and loop.time() < deadline:
+        await asyncio.sleep(0.05)
+    if work.requests:
+        logging.getLogger("privacy_gateway_proxy").warning(
+            "shutdown: still open: %d requests, %d audit writes not confirmed",
+            work.requests, work.writes,
+        )
+    while work.requests or not closing.done():
+        await asyncio.sleep(0.05)
 
 
 class RefusalThrottle:
@@ -412,7 +500,6 @@ async def _dispatch(
 ) -> Response:
     """Auth, size limit and admission; the request holds a slot until its upstream call starts."""
     logged = _normal_path(request) or "-"
-    held = _held.get()
     if is_loopback(settings.listen_host) and not _host_allowed(request.headers.get("host", "")):
         return _denied(
             gateway, request, settings, trail, refusals, logged, "host_refused",
@@ -461,10 +548,7 @@ async def _dispatch(
             worker,
         )
     finally:
-        try:
-            await held.flush()
-        finally:
-            release_slot()
+        release_slot()
 
 
 async def _client_gone(request: Request) -> bool:
@@ -557,6 +641,7 @@ async def _admitted(
             gateway, request, settings, trail, path, "request must not carry a body"
         )
     release_slot()
+    trail.tried = True  # a forwarded request that is not transformed has no line
     return await _passthrough(request, raw, settings, client)
 
 
@@ -677,6 +762,7 @@ async def _transformed(
     if key is not None and not is_valid_key(key):
         return _session_refused(gateway, settings, trail, path)
     label = key if key is not None else f"request-{secrets.token_hex(8)}"
+    trail.key = label
 
     def check() -> Response | _Checked:
         session, release = _request_session(gateway, sessions, key)
@@ -768,7 +854,8 @@ def _check(
     forwarded = _request_headers(request.headers, len(payload), settings)
     header_hits = _header_hits(forwarded, session, settings)
     # the query again, now with what this body and requests since the first scan taught the session
-    query_hits = audit_trail.scan(session, _query_leaves(request)) or []
+    query = [] if request.url.query == CLIENT_QUERY else _query_leaves(request)
+    query_hits = audit_trail.scan(session, query) or []
     if header_hits or query_hits:
         _audit(gateway, key, path, fields, session, "failed", streaming, started, include_system)
         hits = [*rescan.hits, *header_hits, *query_hits]
@@ -860,9 +947,14 @@ async def _forward(
         if restores:
             held.add(restores.flush)
 
+    tools_held = 0
+
     def audit_tools() -> None:
-        if guard.entries:
-            held.add(tool_trail.write, tool_policy.AUDIT_EVENT, guard.audit_fields(request_id))
+        nonlocal tools_held
+        if len(guard.entries) > tools_held:
+            fields = guard.audit_fields(request_id, tools_held)
+            held.add(tool_trail.write, tool_policy.AUDIT_EVENT, fields)
+            tools_held = len(guard.entries)
 
     if streaming:
         restorer = _stream_restorer_factory(lenient.restore_text, guard)
@@ -883,7 +975,7 @@ async def _forward(
         restored = guard.restore_response(_transform.restore_response(data, lenient))
     finally:
         audit_restores()
-    audit_tools()
+        audit_tools()
     if guard.blocked:
         return _error(tool_policy.ERROR_TYPE, guard.message(), 422)
     return JSONResponse(restored, status_code=response.status_code, headers=headers)
@@ -937,7 +1029,10 @@ class _UpstreamStream(StreamingResponse):
         try:
             await super().__call__(scope, receive, send)
         finally:
-            await self._upstream.aclose()
+            try:
+                await self.body_iterator.aclose()  # its last audit lines belong to this request
+            finally:
+                await self._upstream.aclose()
 
 
 async def _restored_stream(
@@ -952,6 +1047,7 @@ async def _restored_stream(
         async for chunk in _raw_chunks(response):
             restored = restorer.feed(chunk)
             audit_restores()
+            audit_tools()
             await held.flush()
             if restored:
                 yield restored
@@ -959,6 +1055,7 @@ async def _restored_stream(
                 break
         tail = restorer.finish()
         audit_restores()
+        audit_tools()
         await held.flush()
         if tail:
             yield tail
@@ -1037,7 +1134,13 @@ def _request_session(
         _purge_left(gateway, sessions)
     if key is not None:
         return _session_for(gateway, sessions, key), _keep
-    session = gateway.session()
+    try:
+        session = gateway.session()
+    except Exception:
+        left = getattr(gateway, "_unpurged", [])
+        sessions.unpurged.extend(left)
+        left.clear()
+        raise
     released = False
 
     def release() -> None:

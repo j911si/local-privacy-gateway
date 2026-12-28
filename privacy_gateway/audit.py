@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import builtins
 import json
 import os
 import re
+import sqlite3
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime
 from pathlib import Path
 
+from . import model
 from .locations import refuse_remote_location
 from .windows_acl import refuse_if_open
 
@@ -121,6 +124,13 @@ class AuditLog:
         with self._lock, os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             refuse_if_open(descriptor, self._path)
             handle.write(lines)
+
+
+def error_code(exc: BaseException) -> str:
+    """The type name of a built-in, sqlite3 or own exception; `other` for a name others chose."""
+    name = type(exc).__name__
+    known = any(getattr(module, name, None) is type(exc) for module in (builtins, sqlite3, model))
+    return name if known else "other"
 
 
 class AuditBatch(AuditLog):

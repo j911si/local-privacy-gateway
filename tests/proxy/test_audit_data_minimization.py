@@ -254,7 +254,7 @@ TOOL_RECORD_KEYS = {"v", "event", "ts", "request_id", "streaming", "on_deny", "e
 TOOL_ENTRY_KEYS = {"tool", "path", "cls", "decision"}
 """The `tool_restore` record names the tool, the position, the class and the decision.
 
-The tool name is the model's choice, escaped and cut to 64 characters; `path` is positional
+A tool name that no own rule has is the model's choice and becomes `other`; `path` is positional
 like the v2 fields, so no key text is rendered; no value, no token and no hash of either.
 """
 

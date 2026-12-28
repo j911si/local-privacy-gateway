@@ -15,7 +15,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from privacy_gateway.audit import AuditBatch, AuditLog
+from privacy_gateway.audit import AuditBatch, AuditLog, error_code
 from privacy_gateway.classes import ClassRegistry, Policy
 from privacy_gateway.config import Config, load_config
 from privacy_gateway.detect import Pipeline
@@ -67,6 +67,7 @@ class Gateway:
         self.audit = AuditLog(self.config.audit.path)
         self._pipeline = Pipeline(self.config)
         self._vault: Vault | None = None
+        self._unpurged: list[str] = []  # ids `session` could not purge, for the proxy to retry
         self._audit_ids: OrderedDict[str, str] = OrderedDict()
 
     def __enter__(self) -> Self:
@@ -98,7 +99,10 @@ class Gateway:
             try:
                 return GatewaySession(self, session_id)
             except Exception:
-                self._discard(session_id)  # the caller never learns its id
+                try:
+                    self._discard(session_id)  # the caller never learns its id
+                except Exception:  # noqa: BLE001 - the first error counts
+                    self._unpurged.append(session_id)
                 raise
         return GatewaySession(self, self.vault.get_or_create_session(key, self.config.hash()))
 
@@ -118,7 +122,7 @@ class Gateway:
             raise
         except Exception as exc:
             self._discard(session_id)
-            self.audit.error(type(exc).__name__, PSEUDONYMIZE_STAGE)
+            self.audit.error(error_code(exc), PSEUDONYMIZE_STAGE)
             raise
         summary = SummaryReport(
             counts=report.counts_by_class(),
@@ -228,7 +232,7 @@ class GatewaySession:
             )
             raise
         except Exception as exc:
-            self._gateway.audit.error(type(exc).__name__, SESSION_STAGE)
+            self._gateway.audit.error(error_code(exc), SESSION_STAGE)
             if isinstance(exc, VaultError):
                 self._reload()
             raise

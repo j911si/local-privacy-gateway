@@ -924,17 +924,19 @@ stream ends there. The default `keep_token` leaves the placeholder in place and 
 continue.
 
 Each decision is logged in `tool-restore-YYYY-MM-DD.jsonl` next to the request log, one
-`tool_restore` record per answer with placeholders in tool calls:
+`tool_restore` record per answer with placeholders in tool calls. A streamed answer gets one record
+for each piece with decisions, all with the same `request_id`. A record is written before the client
+gets the tool call it is about:
 
 ```json
 {"v": 2, "event": "tool_restore", "ts": "...", "request_id": "<same as the proxy_request line>",
  "streaming": false, "on_deny": "keep_token",
- "entries": [{"tool": "Bash", "path": "content[0].input{0}", "cls": "IBAN", "decision": "kept"}]}
+ "entries": [{"tool": "other", "path": "content[0].input{0}", "cls": "IBAN", "decision": "kept"}]}
 ```
 
 `decision` is `restored`, `kept` or `blocked`. `path` addresses object members by position like the
-request log, so no key text appears. The tool name comes from the model: characters outside
-letters, digits, `_` and `-` are written as `\uXXXX`, and the name is cut to 64 characters. No
+request log, so no key text appears. The tool name comes from the model and could hold a value, so
+only names from your own rules are written, every other one as `other`. No
 value, no token and no hash of either is written. The file has its own name so readers of
 `audit-*.jsonl` do not see an unknown event.
 
@@ -1222,9 +1224,22 @@ raised to 900 (with the default of 10 s a large body can end in 503 instead):
 | one answer streams, 50 pieces per second | 0.14 s | 0.52 s |
 
 Before 0.2.4 `/health` and the stream stood still for the whole check. Larger texts cause longer
-waits. The audit lines of the event loop are written by a second thread with room for 64 jobs.
-A request that finds no room waits with its lines until there is some; no line is dropped for lack
-of room. If the disk hangs, these requests and the end of the process wait without a time limit.
+waits.
+
+The audit lines of the event loop are written by a second thread with room for 64 jobs. A request
+that finds no room waits with its lines until there is some; no line is dropped for lack of room.
+If the disk hangs, answers and refusals wait for their lines without a time limit, and the number of
+waiting requests is not limited. `/health` still answers. If the disk reports an error instead, each
+line is tried once, the answer is held back and the service log gets the number of failed writes.
+
+After SIGTERM the proxy takes no new connections. Running requests get 30 s, then they are
+cancelled; they still wait for their audit lines. For up to 10 s more the proxy closes the vault and
+waits for what is left, then the service log names the number of open requests and unconfirmed audit
+writes. The process ends when these writes are done. On a disk that hangs for good it does not end by
+itself, and what your service manager then kills has no audit line. The same holds for a crash or a
+power failure: a line counts as written when the operating system has accepted it. Give the service
+manager more than 40 s; systemd waits 90 s by default, and `install-launchd` sets 60 s. A launchd job
+from an earlier version has to be installed again for this.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.
@@ -1336,7 +1351,14 @@ Each line lists every field of the request:
   has `refused`.
 - Query strings are forwarded only with the parameters `beta`, `limit`, `before_id` and `after_id`
   and values of letters, digits and `_.:-` (up to 128 characters); anything else is refused with
-  HTTP 400. The access log of uvicorn never shows the query.
+  HTTP 400. The values are scanned before the body is processed, and for `POST /v1/messages` and
+  `POST /v1/messages/count_tokens` again afterwards, with everything the conversation has taught the
+  session. Only the exact query `beta=true`, which Claude Code sends every time, skips the second
+  scan. The access log of uvicorn never shows the query.
+- A request that is cancelled or fails before it has a line gets one with `verdict: error`, without
+  fields. It may already have been sent when it was cancelled. Requests that are passed through
+  unchanged have no line, as before. While the proxy shuts down, a new request gets 503 and only a
+  warning in the service log.
 
 `session` is a random audit id of 12 hex characters (`secrets.token_hex(6)`). The proxy draws
 it the first time it sees a session key and keeps the pair in memory only (the 4096 most recent
