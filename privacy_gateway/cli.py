@@ -170,7 +170,7 @@ def _errors_go_to(paths: Sequence[str | Path], stdin: bool) -> bool:
 def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[io.FileIO]:
     """Open `target` for writing with its content intact, unless it is a `protected` file.
 
-    An error cuts off what was added to a file, and removes a file created here if that empties it.
+    An error removes a file created here if it is empty.
     """
     try:
         descriptor, created = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), True
@@ -183,13 +183,7 @@ def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[i
             refuse_if_open(descriptor, target)
             if any(other is not None and os.path.samestat(opened, other) for other in protected):
                 raise PrivacyGatewayError("the input, --out and --session-file must be different files")
-            try:
-                yield handle
-            except BaseException:
-                # only what was added here: if it does not end at our position, another program wrote too
-                if stat.S_ISREG(opened.st_mode) and opened.st_size < os.fstat(descriptor).st_size == handle.tell():
-                    handle.truncate(opened.st_size)
-                raise
+            yield handle
     except BaseException:
         if created:
             left = _stat(target)
@@ -204,34 +198,37 @@ def _write_all(handle: io.FileIO, data: bytes) -> None:
         rest = rest[handle.write(rest) :]
 
 
-def _secure_space(handle: io.FileIO, data: bytes) -> None:
-    """Write what exceeds the old content behind it, so a full disk shows before that is replaced."""
-    info = os.fstat(handle.fileno())
-    if stat.S_ISREG(info.st_mode) and len(data) > info.st_size:
-        handle.seek(info.st_size)
-        _write_all(handle, data[info.st_size :])
-        os.fsync(handle.fileno())
-
-
 def _replace_content(handle: io.FileIO, data: bytes) -> None:
-    regular = stat.S_ISREG(os.fstat(handle.fileno()).st_mode)
-    try:
-        if regular:
-            handle.seek(0)
+    """Replace the content of a regular file; anything else just gets the data.
+
+    What exceeds the old content is written behind it first, so a full disk shows before that is
+    replaced. An error cuts it off again.
+    """
+    info = os.fstat(handle.fileno())
+    if not stat.S_ISREG(info.st_mode):
         _write_all(handle, data)
-        if regular:
-            handle.truncate()
+        return
+    old, reserved = info.st_size, False
+    try:
+        if len(data) > old:
+            handle.seek(old)
+            _write_all(handle, data[old:])
+            reserved = True
+            os.fsync(handle.fileno())
+        handle.seek(0)
+        _write_all(handle, data)
+        handle.truncate()
     except BaseException:
-        if regular:
-            handle.seek(len(data))  # the end of what _secure_space added, where _open_private looks
+        # only what was added here: if the file does not end there, another program wrote too
+        end = len(data) if reserved else handle.tell()
+        if old < os.fstat(handle.fileno()).st_size == end:
+            handle.truncate(old)
         raise
 
 
 def _write_private(target: Path, text: str, *protected: os.stat_result | None) -> None:
-    data = text.encode()
     with _open_private(target, *protected) as handle:
-        _secure_space(handle, data)
-        _replace_content(handle, data)
+        _replace_content(handle, text.encode())
 
 
 def _write_output(
@@ -300,8 +297,6 @@ def _pseudonymize(args: argparse.Namespace) -> int:
         id_file = _open_private(args.session_file, source) if early else nullcontext()
         with id_file as handle:
             held = None if handle is None else os.fstat(handle.fileno())
-            if handle is not None:
-                _secure_space(handle, session_id.encode())
             _write_output(args.out, output, endings, source, held)
             if set(endings) in ({"\r\n"}, {"\r"}) and "\n" not in output:
                 print("warning: every line ending is inside a replaced value, restored values use LF", file=sys.stderr)
@@ -487,8 +482,9 @@ def _run(args: argparse.Namespace) -> int:
             print(f"error: {exc}", file=sys.stderr)
         return EXIT_ERROR
     except sqlite3.Error as exc:
-        # the message can quote a stored value
-        print(f"error: the vault cannot be read or written: {type(exc).__name__}", file=sys.stderr)
+        if sys.stderr is not None:  # else print would use standard output
+            # the message can quote a stored value
+            print(f"error: the vault cannot be read or written: {type(exc).__name__}", file=sys.stderr)
         return EXIT_ERROR
 
 

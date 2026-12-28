@@ -11,9 +11,9 @@ All notable changes to this project are documented in this file. The format foll
   another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
   `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
   extended the original. Standard output and standard error may still share another file.
-- The two commands also refuse to run when standard error goes into the input or a named output:
-  exit code 1 and no message. If that shows only at the end, the messages are dropped and the exit
-  code stays as it is.
+- The two commands also refuse to run when standard error goes into a file that is the input or a
+  named output: exit code 1 and no message. If that shows only at the end, the messages are dropped
+  and the exit code stays as it is. Pipes are not compared.
 - With standard error in a file, messages of every `pgw` command arrive there when it ends, or before
   it waits for the reader of a named pipe given as `--session-file`. The message about a wrong call
   is dropped (exit code 2 stays) if it would overwrite bytes the file already has, for example with
@@ -30,13 +30,14 @@ All notable changes to this project are documented in this file. The format foll
 
 ### Fixed
 - A full disk no longer costs the old content of `--out` or `--session-file`. What the new content
-  needs beyond the size of the old one is written behind it and synced for both files before one of
-  them is replaced, and cut off again after an error. The README names the
-  [limits](README.md#known-limits).
+  needs beyond the size of the old one is written behind it and synced before the file is replaced,
+  and cut off again after an error. The session id is written last. If its file has no room for the
+  32 characters, `--out` is already replaced and the id is only on standard error. The README names
+  the [limits](README.md#known-limits).
 - `--session-file` and `--out` on the same file are refused; the session id replaced the output. A
-  `--session-file` that cannot be opened is noticed before an existing `--out` file is replaced,
-  also a named pipe without write permission. A pipe is opened after the output is written and gets
-  nothing if another file or pipe has taken its place.
+  `--session-file` that is a regular file and cannot be opened is noticed before an existing `--out`
+  file is replaced. For a named pipe only the write permission is checked then. A pipe is opened
+  after the output is written and gets nothing if another file or pipe has taken its place.
 - With standard error closed (`2>&-`), the session id of `pgw pseudonymize` no longer goes to standard
   output.
 - Input that is not UTF-8 ends `pgw` with an error message instead of a traceback; with standard error
