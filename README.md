@@ -1165,7 +1165,7 @@ Limits of this setup:
 | Code | `error.type` | When |
 |---|---|---|
 | 400 | `privacy_gateway_session` | The session key does not match `[A-Za-z0-9._-]{1,64}`. |
-| 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list, or the rules found something in a path segment. Nothing is sent upstream. |
+| 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list or carries a value found by the rules or known from the conversation, or the rules found something in a path segment. Nothing is sent upstream. |
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
 | 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream, the body is not read. |
 | 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. Nothing is sent upstream, the body is not read. |
@@ -1316,7 +1316,10 @@ Each line lists every field of the request:
   has `refused`.
 - Query strings are forwarded only with the parameters `beta`, `limit`, `before_id` and `after_id`
   and values of letters, digits and `_.:-` (up to 128 characters); anything else is refused with
-  HTTP 400. The access log of uvicorn never shows the query.
+  HTTP 400. The values are scanned twice: before the body is read, and for `/v1/messages` and
+  `/v1/messages/count_tokens` again afterwards, with everything the conversation has taught the
+  session. Only the exact query `beta=true`, which Claude Code sends every time, skips the second
+  scan. The access log of uvicorn never shows the query.
 
 `session` is a random audit id of 12 hex characters (`secrets.token_hex(6)`). The proxy draws
 it the first time it sees a session key and keeps the pair in memory only (the 4096 most recent
@@ -1594,6 +1597,10 @@ Supporting properties:
 - **Spellings are separate placeholders.** `Anna`, `ANNA` and the `anna` in `/Users/anna/` each
   restore exactly, but the model sees three different tokens and cannot tell that they name the
   same person.
+- **A locked vault can keep a request session.** If another process locks the vault for more than
+  10 seconds, requests that write to it fail with HTTP 500. The session of a request without a key
+  stays in the vault, encrypted, if the lock also stops its deletion. `pgw vault list` shows it and
+  `pgw vault purge --session <id>` removes it.
 - **Learned names in a request path.** The path scan runs the rules, not the values a conversation
   has learned. A name that only a context rule found earlier is not recognized in a path.
 - **Token-shaped text in your own input.** Text that already contains something like `<IBAN_001>`
