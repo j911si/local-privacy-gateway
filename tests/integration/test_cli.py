@@ -3,9 +3,12 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+from itertools import product
 from pathlib import Path
 
 import pytest
+
+from privacy_gateway.cli import main
 
 CLASS_COUNT = 141
 FIXTURE = "customer_letter_de"
@@ -25,9 +28,9 @@ def run(
         [sys.executable, "-m", "privacy_gateway.cli", *args],
         input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         cwd=REPO_ROOT,
-        env={**inherited, **env},
+        env={**inherited, "PYTHONIOENCODING": "utf-8", **env},
         check=False,
     )
 
@@ -155,3 +158,96 @@ def test_pseudonymize_without_session_key_replaces_a_name_glued_to_digits(
     assert result.stdout == (
         "Sehr geehrter Herr <PERSON_MALE_001>, Ihr Login lautet <PERSON_MALE_001>2024."
     )
+
+
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r", "mixed"])
+@pytest.mark.parametrize("piped", [False, True])
+def test_round_trip_keeps_line_endings_byte_for_byte(
+    gateway_env: dict[str, str], tmp_path: Path, ending: str, piped: bool
+) -> None:
+    first, second, third = ("\r\n", "\n", "\r") if ending == "mixed" else (ending,) * 3
+    original = f"Grüße an Ágnes, {IBAN}{first}zweite Zeile{second}{third}ohne Ende".encode()
+    source, safe, back = (tmp_path / name for name in ("in.txt", "safe.txt", "back.txt"))
+    session_file = tmp_path / "session.txt"
+    source.write_bytes(original)
+    inherited = {name: os.environ[name] for name in INHERITED_ENV if name in os.environ}
+
+    def pgw(args: list[str], given: Path, out: Path) -> None:
+        target = ["-"] if piped else [str(given), "--out", str(out)]
+        done = subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args, *target],
+            input=given.read_bytes() if piped else None,
+            capture_output=True,
+            cwd=REPO_ROOT,
+            env={**inherited, **gateway_env, "PYTHONIOENCODING": "cp1252"},  # a Windows pipe
+            check=True,
+        )
+        if piped:
+            out.write_bytes(done.stdout)
+
+    pgw(["pseudonymize", "--session-file", str(session_file)], source, safe)
+    assert safe.read_bytes() == original.replace(IBAN.encode(), b"<IBAN_001>")
+    assert session_file.read_bytes().strip() == session_file.read_bytes()
+    session_id = session_file.read_text(encoding="utf-8")
+    pgw(["restore", "--session", session_id], safe, back)
+    assert back.read_bytes() == original
+
+
+def test_line_endings_do_not_change_what_is_detected(
+    gateway_env: dict[str, str], fixtures_dir: Path, tmp_path: Path
+) -> None:
+    # git may check the file out with CRLF on Windows
+    lf = (fixtures_dir / "k8s_log_excerpt.txt").read_bytes().replace(b"\r\n", b"\n")
+    outputs = []
+    for name, data in (("lf", lf), ("crlf", lf.replace(b"\n", b"\r\n"))):
+        (tmp_path / name).write_bytes(data)
+        out = tmp_path / f"{name}.safe"
+        done = run(gateway_env, "pseudonymize", str(tmp_path / name), "--out", str(out))
+        assert done.returncode == 0, done.stderr
+        outputs.append(out.read_bytes())
+    assert outputs[1] == outputs[0].replace(b"\n", b"\r\n")
+
+
+def test_line_endings_come_back_exactly_or_with_a_warning(
+    gateway_env: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+) -> None:
+    """Every combination in front of, inside and behind a value. Nothing may be lost silently."""
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+    source, safe, session, back = (tmp_path / name for name in ("in", "safe", "sid", "back"))
+    endings = ("\n", "\r\n", "\r")
+    for before, inside, behind in product(endings, (" ", *endings), ("", *endings)):
+        original = f"Vorab{before}Name: Anna{inside}Müller{behind}{'Ende' if behind else ''}".encode()
+        source.write_bytes(original)
+        files = ["--out", str(safe), "--session-file", str(session)]
+        assert main(["pseudonymize", str(source), *files]) == 0
+        warned = "warning: " in capsys.readouterr().err
+        assert "Müller" not in safe.read_text(encoding="utf-8")
+        session_id = session.read_text(encoding="utf-8")
+        assert main(["restore", "--session", session_id, str(safe), "--out", str(back)]) == 0
+        capsys.readouterr()
+        lossy = inside != " " and len({before, inside, behind} - {""}) > 1
+        assert warned is lossy, original
+        lf = original.replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+        assert back.read_bytes() == (lf if lossy else original)
+
+
+@pytest.mark.parametrize("ending", ["\r\n", "\r"])
+def test_a_value_across_lines_keeps_the_line_ending(
+    gateway_env: dict[str, str], tmp_path: Path, ending: str
+) -> None:
+    """Only when no line break is left outside the values the ending is lost, with a warning."""
+    for tail, warned in ((f"{ending}Ende", False), ("", True)):
+        original = f"Name: Anna{ending}Müller{tail}".encode()
+        (tmp_path / "in").write_bytes(original)
+        files = ["--out", str(tmp_path / "safe"), "--session-file", str(tmp_path / "sid")]
+        done = run(gateway_env, "pseudonymize", str(tmp_path / "in"), *files)
+        assert "Müller" not in (tmp_path / "safe").read_text(encoding="utf-8")
+        assert ("line ending" in done.stderr) is warned
+        session = (tmp_path / "sid").read_text(encoding="utf-8")
+        run(gateway_env, "restore", "--session", session, str(tmp_path / "safe"), "--out", str(tmp_path / "back"))
+        expected = original.replace(ending.encode(), b"\n") if warned else original
+        assert (tmp_path / "back").read_bytes() == expected

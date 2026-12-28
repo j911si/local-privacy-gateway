@@ -103,12 +103,20 @@ def hard_timeout() -> Iterator[None]:
         signal.signal(signal.SIGALRM, previous)
 
 
+# The CPU clock of Windows moves in steps of 1/64 s. Sixteen steps keep the error of a reading small.
+MEASURE_SECONDS = 0.25
+
+
 def best_of_three(scan: Callable[[], object]) -> float:
+    """CPU seconds of one call, as the mean over calls that together fill MEASURE_SECONDS."""
     timings = []
     for _ in range(3):
-        started = time.process_time()
-        scan()
-        timings.append(time.process_time() - started)
+        calls, elapsed, started = 0, 0.0, time.process_time()
+        while elapsed < MEASURE_SECONDS:
+            scan()
+            calls += 1
+            elapsed = time.process_time() - started
+        timings.append(elapsed / calls)
     return min(timings)
 
 

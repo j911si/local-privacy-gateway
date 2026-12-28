@@ -1,6 +1,6 @@
 [project]
 name = "privacy-gateway"
-version = "0.2.2"
+version = "0.2.3"
 description = "Offline pseudonymization gateway between documents and external LLMs"
 readme = "README.md"
 license = "MIT"

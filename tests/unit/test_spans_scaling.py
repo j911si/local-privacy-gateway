@@ -104,12 +104,20 @@ def test_equal_findings_and_empty_spans(default_config: Config) -> None:
     assert snapshot(resolve_overlaps(list(same), registry)) == snapshot(reference(same, registry))
 
 
+# The CPU clock of Windows moves in steps of 1/64 s. Sixteen steps keep the error of a reading small.
+MEASURE_SECONDS = 0.25
+
+
 def best(findings: list[Finding], registry: ClassRegistry) -> float:
+    """CPU seconds of one call, as the mean over calls that together fill MEASURE_SECONDS."""
     timings = []
     for _ in range(3):
-        started = time.process_time()
-        resolve_overlaps(list(findings), registry)
-        timings.append(time.process_time() - started)
+        calls, elapsed, started = 0, 0.0, time.process_time()
+        while elapsed < MEASURE_SECONDS:
+            resolve_overlaps(list(findings), registry)
+            calls += 1
+            elapsed = time.process_time() - started
+        timings.append(elapsed / calls)
     return min(timings)
 
 

@@ -16,8 +16,9 @@ between Claude Code (or any Anthropic SDK client) and `api.anthropic.com`.
 
 - **Local.** Detection uses fixed rules, without a model or a cloud service. The core package has no
   network code, and a test enforces that.
-- **Reversible where you need it.** The mapping is stored in a local vault, encrypted with
-  AES-256-GCM. Passwords, keys and PINs are redacted for good and never stored.
+- **Reversible where you need it.** The mapping is stored in a local vault, with the original values
+  encrypted with AES-256-GCM. Passwords, keys and PINs the rules find are redacted for good and not
+  stored, unless you change their policy.
 - **Fail closed.** The outgoing text is scanned a second time. If a known value is left in the part
   the gateway changed, nothing is sent.
 - **Traceable.** Each proxy request leaves a log line with classes and counts, never values.
@@ -29,7 +30,7 @@ anonymization, and using it does not make a workflow compliant with GDPR or any 
 
 | | |
 |---|---|
-| Status | Alpha, version 0.2.2 |
+| Status | Alpha, version 0.2.3 |
 | Python | 3.12 or newer |
 | Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
 | Languages | Global formats everywhere; names, addresses and labels in German and English |
@@ -56,21 +57,21 @@ claude --model "sonnet[1m]"
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.2; the [roadmap](ROADMAP.md) has the planned work.
+in 0.2.3; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
 
-| Principle | In 0.2.2 |
+| Principle | In 0.2.3 |
 |---|---|
 | International by Design | Every rule runs on every text; no detector depends on the language of the text. Global formats (IBAN, cards, e-mail, IP addresses, phone numbers with a country code, cloud keys, labelled secrets) work everywhere. Country-specific identifiers and the vocabulary for names, labels and addresses cover German and English only. Country and language packs are planned. |
 | Local by Policy | Detection, the vault and all logs stay on your machine. The core package has no network code, and a test enforces that. The proxy sends only the pseudonymized request to the upstream you configure. |
 | Privacy by Default | Fail closed when a known value survives. Sensitive findings in fields the proxy cannot change block the request. Tool calls get placeholders unless a rule allows a value. A proxy off loopback needs a token. None of this is a guarantee for data the rules do not describe. |
 | Provider Independent | The library and the CLI work on any text for any model. The proxy speaks the Anthropic Messages API only. |
 | Extensible by Design | Classes, patterns, context words and dictionaries can be added in a YAML layer without code changes. New check-digit validators still need code. |
-| Transparent by Design | A value-free log line per request shows what was replaced and what went out unchecked. The [coverage register](docs/COVERAGE.md) and the [known limits](#known-limits) say what is not found. |
-| Open Source | MIT license. Contributions for new countries and languages: [CONTRIBUTING.md](CONTRIBUTING.md#contributing-a-recognizer). |
+| Transparent by Design | A value-free log line per request shows what was replaced and what went out unchecked. The [coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md) and the [known limits](#known-limits) say what is not found. |
+| Open Source | MIT license. Contributions for new countries and languages: [CONTRIBUTING.md](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md#contributing-a-recognizer). |
 
 The configuration defines 141 entity classes. Many of them are only found behind a label or
 through your own dictionary, and some have no default rule at all. The
-[coverage register](docs/COVERAGE.md) sorts them by evidence.
+[coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md) sorts them by evidence.
 
 ---
 
@@ -151,6 +152,13 @@ group or others is rejected with `VaultError`. The associated data of each ciphe
 just rows: the connection runs with `PRAGMA secure_delete=ON` and every purge is followed by
 `VACUUM`.
 
+Only the original values and their spellings are encrypted. Readable without the key are the session
+id, its creation time and session key, the tokens with their data classes, and attributes such as
+the gender taken from `Frau` or the scope of an IP address. So `vault.db` alone shows that a
+conversation contained a woman's name and an IBAN, but not which. Technical fields are readable too:
+a hash of the configuration, the number of spellings, nonces, owner ids and revision counters. Do
+not use a name or a customer number as a session key.
+
 ### Sessions
 
 Every `pseudonymize()` call creates a fresh session (counters restart at `001`), so two documents
@@ -169,11 +177,22 @@ already has a token keeps it, new values continue the counter.
 ### Fail closed
 
 Before any output is returned, the pseudonymized text is re-scanned with the full pipeline and
-searched for every value stored in the session: exact, case-insensitive, whitespace-collapsed
-and, for values with at least six digits, digits-only. Every `<…_NNN>` token in the output must
-exist in the session mapping. Any hit raises `LeakageError`, the session is purged and **no text
-is returned**. Any other exception in any stage aborts the same way. The proxy translates this
-into HTTP 422 and sends nothing upstream.
+searched for every value stored in the session: exact, case-insensitive, whitespace-collapsed and,
+for values with at least six digits, digits-only. Every `<…_NNN>` token in the output must exist in
+the session mapping. Any hit raises `LeakageError` and **no text is returned**. Any other exception
+in any stage aborts the same way. The proxy then sends nothing upstream and answers with HTTP 422
+for a `LeakageError`, usually with HTTP 500 for other exceptions.
+
+What stays in the vault afterwards depends on the call. `gateway.pseudonymize()` and `pgw` without
+`--session-key` open a session for this one call and delete it if the processing fails. In a session
+from `gateway.session()`, with `--session-key` or in a proxy request with a session key, only the
+new mappings of the text that failed are removed, so earlier answers can still be restored. A
+mapping that another call has confirmed meanwhile stays. If the vault cannot be written, this
+cleanup fails too. If only the audit line after a successful processing cannot be written,
+everything stays. With a session key the proxy handles each text of a request separately. If it
+refuses a request, new mappings from the other texts stay, and so do those of a request it blocks
+after the replacement. To delete a session, use `pgw vault purge --session <id>`; `pgw vault list`
+shows the ids.
 
 ### Example
 
@@ -260,7 +279,9 @@ Mit freundlichen Grüßen
 ```
 
 The sentence structure survives, the grammatical gender survives in the label, and the same person
-gets the same token in the salutation and in the signature. Restoring is byte-identical:
+gets the same token in the salutation and in the signature. Restoring gives back the same bytes,
+line endings included. The [known limits](#known-limits) list the exceptions: redacted secrets, and some files
+in which a line ends inside a replaced value.
 
 ```bash
 uv run pgw restore --session "$(cat /tmp/sid)" /tmp/letter.safe.txt --out /tmp/letter.restored.txt
@@ -326,8 +347,11 @@ The examples below use `uv run` in a clone. Leave it out if you installed the pa
 ### What is tested
 
 CI runs the test suite with Python 3.12 on `ubuntu-latest`, `macos-latest` and `windows-latest` for
-every pull request. The Windows port was also run on Windows 11 by its author. Other Python versions
-and other Unix systems are not tested.
+every pull request. A separate Windows job runs the file permission tests as a
+standard user, with the Guest account renamed as on a German Windows. PLUCNT, who wrote the Windows
+port, ran 0.2.1 on Windows 11 with a domain account, without administrator rights and with a German
+display language. FAT and exFAT drives, a running OneDrive client, other Python versions and other
+Unix systems are not tested.
 
 ### Where the state lives
 
@@ -342,9 +366,9 @@ literal paths, not `XDG_*`-derived, but they follow the XDG layout:
 | Proxy request log (one file per UTC day, kept 180 days) | `~/.local/state/privacy-gateway/audit/` | `PGW_AUDIT_LOG_DIR` |
 | User configuration | `~/.config/privacy-gateway/config.yaml` | `--config` / `PGW_CONFIG` add another layer |
 
-Both parent directories are created with mode `0700`. The key file is created on first use; back
-it up together with the database, because without the key the vault cannot be decrypted and every
-stored token is lost.
+Both parent directories are created with mode `0700`. The key file is created on first use; back it
+up together with the database, because without the key the original values cannot be recovered from
+their tokens.
 
 ### Where private files may be
 
@@ -407,7 +431,7 @@ What protects the key differs from macOS and Linux:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `PGW_VAULT_DB` | `~/.local/share/privacy-gateway/vault.db` | Path of the encrypted SQLite vault. |
+| `PGW_VAULT_DB` | `~/.local/share/privacy-gateway/vault.db` | Path of the SQLite vault with the encrypted values. |
 | `PGW_VAULT_KEY_FILE` | `~/.config/privacy-gateway/vault.key` | Path of the 32-byte AES key file. |
 | `PGW_AUDIT_LOG` | `~/.local/share/privacy-gateway/audit.jsonl` | Path of the JSONL audit log. Set `audit.path: null` in YAML to disable auditing. |
 | `PGW_AUDIT_LOG_DIR` | `~/.local/state/privacy-gateway/audit/` | Directory of the proxy's daily `proxy_request` v2 log, see [Request log](#request-log-v2). |
@@ -498,7 +522,8 @@ pgw restore --session ID [FILE|-] [--config PATH] [--mode strict|lenient] [--out
 ```
 
 Maps the tokens in the model's answer back to the stored values. Every spelling has its own
-token, so a token always restores to exactly the text it replaced.
+token, so a token restores to exactly the text it replaced. The
+[known limits](#known-limits) name the exceptions for line breaks inside a value.
 
 - **`strict`** (default, configurable via `restore.mode` / `PGW_RESTORE_MODE`): every token must be
   known. An unknown token is an error and aborts with exit code 1. Use it when you must be certain
@@ -651,16 +676,19 @@ All of them derive from `PrivacyGatewayError`, so one `except PrivacyGatewayErro
 everything.
 
 - **`LeakageError`**: the pseudonymized text still contained something sensitive. `pseudonymize()`
-  returns nothing, the session is purged. `exc.leaks` is a list of `Leak(kind, data_class, start,
-  end)`: class names and positions, never values.
+  returns nothing. `gateway.pseudonymize()` deletes its session; `session.pseudonymize()` removes
+  only the new mappings of this text (details under [Fail closed](#fail-closed)). `exc.leaks` is a
+  list of `Leak(kind, data_class, start, end)`: class names and positions, never values.
 - **`RestoreError`**: a token could not be restored in `strict` mode, or the mode name is unknown.
 - **`VaultError`**: the vault or its key cannot be read or written: wrong key, key file with
   group/world permissions, wrong key length, decryption failure.
 - **`ConfigError`**: invalid configuration: unknown key, unknown class category or policy, wrong
   type, `min_confidence` outside `0..1`, dictionary for a class that does not exist.
 
-Any other exception inside `pseudonymize()` also aborts without producing output, after purging the
-session and writing an `error` audit event.
+Any other exception while the text is processed also aborts without producing output and, if the
+audit log is on and the cleanup worked, writes an `error` audit event. The session is treated as
+after a `LeakageError`. If the audit line itself cannot be written, `pseudonymize()` fails as well;
+after successful processing the mappings then stay.
 
 ---
 
@@ -767,7 +795,7 @@ journalctl --user -u privacy-gateway.service -f
 
 #### Hardened variant without `uv run`
 
-[`docs/systemd/privacy-gateway-proxy.service.example`](docs/systemd/privacy-gateway-proxy.service.example)
+[`docs/systemd/privacy-gateway-proxy.service.example`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/systemd/privacy-gateway-proxy.service.example)
 starts `.venv/bin/pgw-proxy serve` directly after a one-time `uv sync --group proxy`, so nothing is
 resolved or downloaded when the service starts. It sets the data paths through `PGW_*` variables,
 uses `UMask=0077` and the sandboxing options a user manager allows (`NoNewPrivileges`,
@@ -1119,10 +1147,10 @@ above; a finding blocks the request with 422 and the request log names the heade
 One proxy can serve several machines on a private network such as Tailscale or WireGuard. Run it
 on one host, bind it to that host's address on the private network and point the
 `ANTHROPIC_BASE_URL` of every client at it. The example unit
-[`docs/systemd/privacy-gateway-proxy.service.example`](docs/systemd/privacy-gateway-proxy.service.example)
+[`docs/systemd/privacy-gateway-proxy.service.example`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/systemd/privacy-gateway-proxy.service.example)
 ships with a loopback bind. Its commented Tailscale variant reads the Tailscale IPv4 address when
 the service starts (`tailscale ip -4`), refuses to start when there is none and listens on that
-address only. Prompt B in [`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md) switches the unit to
+address only. Prompt B in [`docs/AGENT-INSTALL.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/AGENT-INSTALL.md) switches the unit to
 that variant for you, and Prompt C connects a client. The proxy needs an auth token on that
 address.
 
@@ -1159,7 +1187,7 @@ Limits of this setup:
 | Code | `error.type` | When |
 |---|---|---|
 | 400 | `privacy_gateway_session` | The session key does not match `[A-Za-z0-9._-]{1,64}`. |
-| 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list, or the rules found something in a path segment. Nothing is sent upstream. |
+| 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list or carries a value found by the rules or known from the conversation, or the rules found something in a path segment. Nothing is sent upstream. |
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
 | 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream, the body is not read. |
 | 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. Nothing is sent upstream, the body is not read. |
@@ -1310,7 +1338,10 @@ Each line lists every field of the request:
   has `refused`.
 - Query strings are forwarded only with the parameters `beta`, `limit`, `before_id` and `after_id`
   and values of letters, digits and `_.:-` (up to 128 characters); anything else is refused with
-  HTTP 400. The access log of uvicorn never shows the query.
+  HTTP 400. The values are scanned before the body is processed, and for `POST /v1/messages` and
+  `POST /v1/messages/count_tokens` again afterwards, with everything the conversation has taught the
+  session. Only the exact query `beta=true`, which Claude Code sends every time, skips the second
+  scan. The access log of uvicorn never shows the query.
 
 `session` is a random audit id of 12 hex characters (`secrets.token_hex(6)`). The proxy draws
 it the first time it sees a session key and keeps the pair in memory only (the 4096 most recent
@@ -1413,7 +1444,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect in 0.2.2
+languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.3
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```
@@ -1468,15 +1499,15 @@ purpose, because a silently ignored class definition would mean silently disable
 ### What this protects against
 
 Sending clear-text personal data, credentials and internal identifiers to an external LLM provider.
-The provider sees `<PERSON_FEMALE_001>` and `<IBAN_001>`; the mapping stays on your machine in an
-encrypted vault; secrets classified as `SECRET` are redacted irreversibly and are not stored at
-all.
+The provider sees `<PERSON_FEMALE_001>` and `<IBAN_001>`; the mapping stays on your machine in a
+vault with encrypted values; secrets classified as `SECRET` are redacted irreversibly and are not
+stored at all.
 
 Supporting properties:
 
 - **Fail closed.** Any exception in any stage aborts `pseudonymize()` without producing output. The
   pseudonymized text is re-scanned and searched for every stored value; any hit raises
-  `LeakageError` and purges the session.
+  `LeakageError`. What then stays in the vault is described under [Fail closed](#fail-closed).
 - **Never logged.** Findings, detection reports, audit events and exception messages carry class
   names, spans and counts, never values. The audit log records classes, offsets, lengths and
   counts, not content. Audit records use random ids for correlation, never the session key or the
@@ -1488,10 +1519,10 @@ Supporting properties:
 
 ### What this does not protect against
 
-- **A local attacker with access to both the key file and the database.** The vault is encrypted at
-  rest against someone who copies `vault.db` alone. Someone who can read your home directory as
-  your user reads both files and decrypts everything. There is no passphrase, no key rotation, no
-  multi-user separation.
+- **A local attacker with access to both the key file and the database.** The values in the vault
+  are encrypted at rest against someone who copies `vault.db` alone; what else that file shows is
+  under [Vault](#vault). Someone who can read your home directory as your user reads both files and
+  decrypts everything. There is no passphrase, no key rotation, no multi-user separation.
 - **Prompt injection, in part.** A model instructed by text inside a file it read can put
   `<IBAN_001>` into a tool call. By default the proxy does not restore it there, so the tool gets
   the placeholder. A rule you add re-opens that path for its tool, argument and classes, and a
@@ -1536,6 +1567,13 @@ Supporting properties:
   them. Extended-thinking text you see may contain `<IBAN_001>` instead of the value.
 - **Redaction is irreversible.** A round trip is byte-identical only for documents that contain no
   `redact` class; everything else comes back with `<CLASS_REDACTED>`.
+- **Line breaks inside a replaced value.** `pgw` keeps LF, CRLF and CR, also mixed in one file. Two
+  kinds of files come back with LF instead, and `pgw pseudonymize` prints a warning: a mixed file with
+  a line break inside a replaced value (a name split over two lines, for example), and a CRLF or CR
+  file in which every line break is inside a replaced value. The vault stores such a value with LF,
+  so that the same value gets the same token whatever its line ending is. A value the library or the
+  proxy stored with other line breaks takes over those of the file when `pgw restore` writes a CRLF
+  or CR file.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
 - **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
@@ -1545,7 +1583,7 @@ Supporting properties:
   bound the body size and the admitted requests, but pseudonymization has no time budget; the rescan
   stops after 10 s with 503. The default rules run in linear time. A pattern you change in your YAML
   uses the plain regex scan and has no such guarantee. Moving detection off the event loop is
-  [planned](ROADMAP.md).
+  [planned](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md).
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.
@@ -1581,13 +1619,26 @@ Supporting properties:
 - **Spellings are separate placeholders.** `Anna`, `ANNA` and the `anna` in `/Users/anna/` each
   restore exactly, but the model sees three different tokens and cannot tell that they name the
   same person.
+- **A locked vault can keep a request session.** If another process locks the vault for more than 10
+  seconds, requests that write to it can fail with HTTP 500. The session of a request without a key
+  stays in the vault if the lock also stops its deletion: its values encrypted, its tokens, data
+  classes and attributes [readable](#vault). `pgw vault list` shows it and `pgw vault purge
+  --session <id>` removes it.
+- **Names recognized too late.** A request is checked against what its session knows at that moment.
+  `Schneider` without any context goes out in clear, in the text and in the query, if `Frau
+  Schneider` comes only in a later request, or in a parallel one that has not taught the session the
+  name yet. Handling the requests of a conversation one after the other cannot prevent this when the
+  bare name comes first. Put names you know in advance into a
+  [dictionary](#a-complete-annotated-example).
 - **Learned names in a request path.** The path scan runs the rules, not the values a conversation
   has learned. A name that only a context rule found earlier is not recognized in a path.
 - **Token-shaped text in your own input.** Text that already contains something like `<IBAN_001>`
   (docs about this gateway, for example) stays as literal text. A new token skips numbers that
   already appear in the text it is issued for, but a literal that first shows up in a later turn
   can still match a token issued earlier; a restored answer can then show that value where the
-  model quoted the literal. Nothing leaves your machine through this.
+  model quoted the literal. The same happens to a file you pass to `pgw pseudonymize --session-key`:
+  its literal comes back as the value, without a warning. In a session of its own, `pgw restore`
+  stops with an unknown token instead (`strict`), or keeps the literal and reports it (`lenient`). Nothing leaves your machine through this.
 - **Prompt caching.** A new known value changes older messages of the same conversation, which
   invalidates Anthropic's prompt cache for that one request.
 - **Rescan budget.** `PGW_PROXY_RESCAN_BUDGET` is checked between strings; one very long string can
@@ -1606,7 +1657,7 @@ Supporting properties:
 - **Countries and languages.** Identifiers of countries other than Germany and the United States
   (French NIR, Spanish DNI, UK National Insurance number and many more) are found only behind a
   label, and labels, salutations and address grammar exist in German and English only. Full list
-  in the [coverage register](docs/COVERAGE.md).
+  in the [coverage register](https://github.com/j911si/local-privacy-gateway/blob/main/docs/COVERAGE.md).
 - **Plain dates.** A date on its own is not replaced, with or without a year (`14.03.2025`,
   `14.03.`, `2025-03-14`). Only a date in front of a birth marker (`geboren`, `born`,
   `Geburtsdatum`) or a health statement counts as a birth date.
@@ -1627,14 +1678,14 @@ Supporting properties:
 
 ### Further reading
 
-- [`SECURITY.md`](SECURITY.md): how to report a vulnerability.
-- [`docs/reviews/2026-09-23-security-review.md`](docs/reviews/2026-09-23-security-review.md): a
+- [`SECURITY.md`](https://github.com/j911si/local-privacy-gateway/blob/main/SECURITY.md): how to report a vulnerability.
+- [`docs/reviews/2026-09-23-security-review.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/reviews/2026-09-23-security-review.md): a
   full adversarial review with reproduced findings, written in German. Note that it describes the
   state at the time it was written; several findings have since been fixed, and the ones that
   remain are listed above.
-- [`docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md`](docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md)
+- [`docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/superpowers/specs/2026-09-22-local-privacy-gateway-design.md)
   (core design spec)
-- [`docs/superpowers/specs/2026-09-23-api-proxy-design.md`](docs/superpowers/specs/2026-09-23-api-proxy-design.md)
+- [`docs/superpowers/specs/2026-09-23-api-proxy-design.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/superpowers/specs/2026-09-23-api-proxy-design.md)
   (proxy design spec)
 
 ---
@@ -1729,7 +1780,7 @@ dictionary entries or give the class a `context_word` that actually appears in y
 
 ## Automated installation with a coding agent
 
-[`docs/AGENT-INSTALL.md`](docs/AGENT-INSTALL.md) holds three prompts for Claude Code, Codex, Cursor
+[`docs/AGENT-INSTALL.md`](https://github.com/j911si/local-privacy-gateway/blob/main/docs/AGENT-INSTALL.md) holds three prompts for Claude Code, Codex, Cursor
 or a similar agent. Prompt A installs and verifies the gateway on one macOS or Linux machine. Prompt
 B installs one shared proxy on a server that only your private network can reach, and prompt C
 connects another machine to it (see [Sharing one proxy across
@@ -1749,7 +1800,7 @@ uv run pytest tests/unit/test_validators.py -q -k luhn   # one test
 uv run ruff check .                                # lint, line length 100
 ```
 
-Conventions, in short ([`CONTRIBUTING.md`](CONTRIBUTING.md) has the details):
+Conventions, in short ([`CONTRIBUTING.md`](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md) has the details):
 
 - **TDD.** Write the failing test first, then the smallest change that makes it pass.
 - `ruff` defaults, line length 100, type hints everywhere. Docstrings are one line. No comments that
@@ -1778,6 +1829,6 @@ Documentation:
 
 ## License
 
-MIT. See [`LICENSE`](LICENSE).
+MIT. See [`LICENSE`](https://github.com/j911si/local-privacy-gateway/blob/main/LICENSE).
 
-Security reports: [`SECURITY.md`](SECURITY.md). Contributions: [`CONTRIBUTING.md`](CONTRIBUTING.md).
+Security reports: [`SECURITY.md`](https://github.com/j911si/local-privacy-gateway/blob/main/SECURITY.md). Contributions: [`CONTRIBUTING.md`](https://github.com/j911si/local-privacy-gateway/blob/main/CONTRIBUTING.md).

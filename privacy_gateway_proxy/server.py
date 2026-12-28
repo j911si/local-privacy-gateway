@@ -42,6 +42,8 @@ from privacy_gateway_proxy.transform import TextRef
 TRANSFORMED_PATHS = {"/v1/messages", "/v1/messages/count_tokens"}
 QUERY_NAMES = frozenset({"beta", "limit", "before_id", "after_id"})
 QUERY_VALUE_RE = re.compile(r"[A-Za-z0-9_.:-]{0,128}")
+# Claude Code sends this with every request, whatever the content, so it tells nothing about it.
+CLIENT_QUERY = "beta=true"
 CONTENT_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 AUTH_HEADER = "x-pgw-auth"
 MAX_BODY_BYTES = ProxySettings.max_body_bytes
@@ -323,9 +325,7 @@ async def _admitted(
         return _malformed(gateway, settings, trail, path, "query string is not allowed")
     in_query = _query_findings(request, gateway, sessions, settings)
     if in_query:
-        return _malformed(
-            gateway, settings, trail, path, f"query string contains sensitive data ({in_query})"
-        )
+        return _malformed(gateway, settings, trail, path, _query_message(in_query))
     if not (request.method == "POST" and path in TRANSFORMED_PATHS):
         key = session_key_for(request.headers, None, settings)
         if key is not None and not is_valid_key(key):
@@ -418,7 +418,15 @@ def _scan_classes(
         hits = audit_trail.scan(session, leaves) or []
     finally:
         release()
+    return _class_names(hits)
+
+
+def _class_names(hits: list[audit_trail.Hit]) -> str:
     return ", ".join(sorted({hit.data_class for hit in hits}))
+
+
+def _query_message(classes: str) -> str:
+    return f"query string contains sensitive data ({classes})"
 
 
 def _query_allowed(query: str) -> bool:
@@ -547,11 +555,16 @@ async def _forward(
 
     forwarded = _request_headers(request.headers, len(payload), settings)
     header_hits = _header_hits(forwarded, session, settings)
-    if header_hits:
+    # the query again, now with the session of the body and what this body taught it
+    query = [] if request.url.query == CLIENT_QUERY else _query_leaves(request)
+    query_hits = audit_trail.scan(session, query) or []
+    if header_hits or query_hits:
         _audit(gateway, key, path, fields, session, "failed", streaming, started, include_system)
-        hits = [*rescan.hits, *header_hits]
+        hits = [*rescan.hits, *header_hits, *query_hits]
         record("blocked", "ok", **{**outcome, "rescan": audit_trail.Rescan("findings", hits)})
-        return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
+        if header_hits:
+            return _leak_response(LeakageError(audit_trail.as_leaks(header_hits)))
+        return _error("invalid_request_error", _query_message(_class_names(query_hits)), 400)
 
     _debug_dump(settings, key, new_body)
     try:

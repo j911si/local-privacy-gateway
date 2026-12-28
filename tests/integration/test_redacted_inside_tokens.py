@@ -19,6 +19,8 @@ QUERY_PIN = "4711"
 QUERY_TEXT = f"Link: https://bank.example/login?pin={QUERY_PIN}&lang=de"
 SCALE_LIMIT_SECONDS = 60
 SCALE_FACTOR = 8
+# The CPU clock of Windows moves in steps of 1/64 s. Sixteen steps keep the error of a reading small.
+MEASURE_SECONDS = 0.25
 
 
 def _stored_values(session_id: str) -> list[str]:
@@ -114,7 +116,11 @@ def test_masking_scales_linearly(gateway: Gateway, time_limit: None) -> None:
 
 
 def _masking_seconds(gateway: Gateway, key: str, values: int, lines: int) -> float:
-    """Time of the masking step alone: `values` learned passwords, `lines` URLs to store."""
+    """CPU seconds of one masking step alone: `values` learned passwords, `lines` URLs to store.
+
+    The mean over calls that together fill MEASURE_SECONDS. A call learns the PINs of the text, so
+    every call starts from the values known before; otherwise only the first would do all the work.
+    """
     session = gateway.session(key)
     learned = [f"Pw{index:06d}!x" for index in range(values)]
     for value in learned:
@@ -125,16 +131,20 @@ def _masking_seconds(gateway: Gateway, key: str, values: int, lines: int) -> flo
     )
     report = gateway._pipeline.run(text)
     fresh = pseudonymize_text(text, report, gateway.config, counters={}).assignments
+    known = dict(session._redacted)
     gc.collect()
     gc.disable()
     try:
-        started = time.process_time()
-        masks = session._redacted_spans(text, report, fresh, list(learned))
-        elapsed = time.process_time() - started
+        calls, elapsed, started = 0, 0.0, time.process_time()
+        while elapsed < MEASURE_SECONDS:
+            session._redacted = dict(known)
+            masks = session._redacted_spans(text, report, fresh, list(learned))
+            assert len(masks) == len(fresh) == lines
+            calls += 1
+            elapsed = time.process_time() - started
     finally:
         gc.enable()
-    assert len(masks) == len(fresh) == lines
-    return elapsed
+    return elapsed / calls
 
 
 def test_masking_cost_does_not_grow_with_the_number_of_redacted_values(

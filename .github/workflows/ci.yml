@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
+env:
+  UV_LOCKED: "1"
+
 jobs:
   test:
     runs-on: ${{ matrix.os }}
@@ -13,8 +19,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     steps:
-      - uses: actions/checkout@v4
-      - uses: astral-sh/setup-uv@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           python-version: "3.12"
       - run: uv sync --group proxy
@@ -23,3 +31,44 @@ jobs:
       - if: runner.os == 'Windows'
         run: uv run pytest -q -rs tests/unit/test_windows_acl.py tests/unit/test_locations.py tests/integration/test_no_network.py
       - run: uv run pytest -q -rs
+
+  # The same checks as an account without administrator rights, with the Guest account renamed as
+  # on a German Windows. Tests skipped here for a missing right have to run in the job above.
+  windows-standard-user:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+          enable-cache: false
+      - name: Run the permission tests as a standard user
+        shell: pwsh
+        run: ./scripts/test_as_standard_user.ps1
+
+  # Built in a checkout in which no test has run, then installed and used on every system.
+  package:
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          python-version: "3.12"
+      - run: uv build --no-sources --build-constraints build-constraints.txt --require-hashes
+      # on Windows git checks out CRLF, the released files are built on Linux
+      - if: runner.os != 'Windows'
+        run: uv run --no-project python -I scripts/verify_dist.py dist
+      # the same two steps as in release.yml
+      - run: ./scripts/install_and_smoke_test.sh dist/*.whl "$(uv version --short)"
+      - run: ./scripts/install_and_smoke_test.sh dist/*.tar.gz "$(uv version --short)"
