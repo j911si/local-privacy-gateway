@@ -27,8 +27,9 @@ All notable changes to this project are documented in this file. The format foll
   succeeded or the proxy was restarted. The README describes what a long lock can still leave
   behind.
 - The README of 0.2.0 to 0.2.2 said that a leak or another error purges the session. That holds only
-  for a session opened for one call. A session that is kept loses the new mappings of the text that
-  failed. The behavior is the same in these versions and does not change.
+  for a session opened for one call. A session that is kept loses only new mappings of the text that
+  failed, and only if the cleanup works and no other call has confirmed them. The behavior is the
+  same in these versions and does not change.
 - The README says which parts of the vault are not encrypted: session keys, tokens, data classes and
   attributes such as the gender from a salutation. Only the original values are, as in earlier
   versions.

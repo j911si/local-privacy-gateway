@@ -14,7 +14,7 @@ country.
 All rules run on every text. Nothing is switched off because a text looks like another language.
 Labels, salutations, address grammar, context words and the bundled name, city and medical lists
 exist in German and English only. The `languages` setting in the configuration is read but has
-no effect in 0.2.3.
+no effect on detection in 0.2.3.
 
 ## 1. Implemented and tested
 

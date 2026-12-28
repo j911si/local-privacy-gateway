@@ -184,14 +184,15 @@ in any stage aborts the same way. The proxy then sends nothing upstream and answ
 for a `LeakageError`, usually with HTTP 500 for other exceptions.
 
 What stays in the vault afterwards depends on the call. `gateway.pseudonymize()` and `pgw` without
-`--session-key` open a session for this one call and delete it on an error. In a session from
-`gateway.session()`, with `--session-key` or in a proxy request with a session key, only the new
-mappings of the text that failed are removed, so earlier answers can still be restored. A mapping
-that another call has confirmed meanwhile stays. If the vault cannot be written, this cleanup fails
-too. With a session key the proxy handles each text of a request separately. If it refuses a
-request, new mappings from the other texts stay, and so do those of a request it blocks after the
-replacement. To delete a session, use `pgw vault purge --session <id>`; `pgw vault list` shows the
-ids.
+`--session-key` open a session for this one call and delete it if the processing fails. In a session
+from `gateway.session()`, with `--session-key` or in a proxy request with a session key, only the
+new mappings of the text that failed are removed, so earlier answers can still be restored. A
+mapping that another call has confirmed meanwhile stays. If the vault cannot be written, this
+cleanup fails too. If only the audit line after a successful processing cannot be written,
+everything stays. With a session key the proxy handles each text of a request separately. If it
+refuses a request, new mappings from the other texts stay, and so do those of a request it blocks
+after the replacement. To delete a session, use `pgw vault purge --session <id>`; `pgw vault list`
+shows the ids.
 
 ### Example
 
@@ -684,10 +685,10 @@ everything.
 - **`ConfigError`**: invalid configuration: unknown key, unknown class category or policy, wrong
   type, `min_confidence` outside `0..1`, dictionary for a class that does not exist.
 
-Any other exception while the text is processed also aborts without producing output and writes an
-`error` audit event. The session is treated as after a `LeakageError`. If the audit line itself
-cannot be written, `pseudonymize()` fails as well; after successful processing the mappings then
-stay.
+Any other exception while the text is processed also aborts without producing output and, if the
+audit log is on and the cleanup worked, writes an `error` audit event. The session is treated as
+after a `LeakageError`. If the audit line itself cannot be written, `pseudonymize()` fails as well;
+after successful processing the mappings then stay.
 
 ---
 
@@ -1443,7 +1444,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect in 0.2.3
+languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.3
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```
