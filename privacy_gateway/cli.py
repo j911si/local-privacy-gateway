@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import errno
+import io
 import json
 import os
 import re
 import sqlite3
 import stat
 import sys
-from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager, nullcontext, redirect_stderr
 from pathlib import Path
 from typing import TextIO
 
@@ -26,6 +28,7 @@ EXIT_FAIL_CLOSED = 2
 REPORT_FORMATS = ("json", "text")
 RESTORE_MODES = ("strict", "lenient")
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
+NO_FILE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
 
 
 def _read_input(source: str) -> tuple[str, list[str], os.stat_result | None]:
@@ -39,8 +42,10 @@ def _read_input(source: str) -> tuple[str, list[str], os.stat_result | None]:
     return LINE_ENDING.sub("\n", raw), LINE_ENDING.findall(raw), origin
 
 
-def _redirected_file(stream: TextIO) -> os.stat_result | None:
-    """The file behind `< file` or `>> file`; None for a pipe or a terminal."""
+def _redirected_file(stream: TextIO | None) -> os.stat_result | None:
+    """The file behind `< file` or `>> file`; None for a pipe, a terminal or a closed stream."""
+    if stream is None:
+        return None
     try:
         descriptor = stream.fileno()
     except (OSError, ValueError):  # replaced by an object without a descriptor
@@ -61,6 +66,8 @@ def _refuse_overwriting(args: argparse.Namespace) -> None:
 
     Called before any work and again before the first write, because a path can change until then.
     """
+    if _messages_hit(args):
+        raise PrivacyGatewayError("standard error goes into the input or an output")
     out, session_file = args.out, getattr(args, "session_file", None)
     source = _redirected_file(sys.stdin) if args.file == "-" else _stat(args.file)
     first = _redirected_file(sys.stdout) if out is None else _stat(out)
@@ -77,27 +84,58 @@ def _refuse_overwriting(args: argparse.Namespace) -> None:
         raise PrivacyGatewayError(f"--session-file is the file behind {first_name}, choose another file")
 
 
-def _messages_hit_a_file(args: argparse.Namespace) -> bool:
+def _messages_hit(args: argparse.Namespace) -> bool:
     """Whether standard error goes into the input or a named output, where a message does harm."""
-    errors = _redirected_file(sys.stderr)
+    named = [args.out, getattr(args, "session_file", None)]
+    if args.file == "-":
+        source = _redirected_file(sys.stdin)
+    else:
+        source, named = None, [args.file, *named]
+    return _errors_go_to([path for path in named if path is not None], source)
+
+
+def _errors_go_to(paths: Sequence[str | Path], source: os.stat_result | None = None) -> bool:
+    """Compare the real standard error, also while the messages are held back; True when unsure."""
+    errors = _redirected_file(sys.__stderr__)
     if errors is None:
         return False
-    source = _redirected_file(sys.stdin) if args.file == "-" else _stat(args.file)
-    named = (args.out, getattr(args, "session_file", None))
-    files = (source, *(None if path is None else _stat(path) for path in named))
-    return any(found is not None and os.path.samestat(errors, found) for found in files)
+    if source is not None and os.path.samestat(errors, source):
+        return True
+    for path in paths:
+        try:
+            if os.path.samestat(errors, os.stat(path)):
+                return True
+        except ValueError:  # a NUL byte names no file
+            continue
+        except OSError as exc:
+            if exc.errno not in NO_FILE:
+                return True
+    return False
 
 
 @contextmanager
 def _open_private(target: Path, *protected: os.stat_result | None) -> Iterator[TextIO]:
-    """Open `target` for writing with its content intact, unless it is a `protected` file."""
-    descriptor = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600)
-    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
-        refuse_if_open(descriptor, target)
-        opened = os.fstat(descriptor)
-        if any(other is not None and os.path.samestat(opened, other) for other in protected):
-            raise PrivacyGatewayError("the input, --out and --session-file must be different files")
-        yield handle
+    """Open `target` for writing with its content intact, unless it is a `protected` file.
+
+    A file created here is removed again when an error leaves it empty.
+    """
+    try:
+        descriptor, created = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), True
+    except FileExistsError:
+        descriptor, created = os.open(target, os.O_WRONLY | os.O_CREAT, 0o600), False
+    opened = os.fstat(descriptor)
+    try:
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as handle:
+            refuse_if_open(descriptor, target)
+            if any(other is not None and os.path.samestat(opened, other) for other in protected):
+                raise PrivacyGatewayError("the input, --out and --session-file must be different files")
+            yield handle
+    except BaseException:
+        if created:
+            left = _stat(target)
+            if left is not None and os.path.samestat(left, opened) and left.st_size == 0:
+                os.unlink(target)
+        raise
 
 
 def _replace_content(handle: TextIO, text: str) -> None:
@@ -166,8 +204,12 @@ def _pseudonymize(args: argparse.Namespace) -> int:
             )
             return EXIT_FAIL_CLOSED
         _refuse_overwriting(args)
-        # opened before the output is replaced, so an unusable session file costs nothing
-        id_file = nullcontext() if args.session_file is None else _open_private(args.session_file, source)
+        # opened before the output is replaced, so an unusable session file costs nothing; a named
+        # pipe only afterwards, because opening it waits for a reader who may want the output first
+        existing = None if args.session_file is None else _stat(args.session_file)
+        pipe = existing is not None and stat.S_ISFIFO(existing.st_mode)
+        early = args.session_file is not None and not pipe
+        id_file = _open_private(args.session_file, source) if early else nullcontext()
         with id_file as handle:
             held = None if handle is None else os.fstat(handle.fileno())
             _write_output(args.out, output, endings, source, held)
@@ -176,6 +218,8 @@ def _pseudonymize(args: argparse.Namespace) -> int:
             print(f"session: {session_id}", file=sys.stderr)
             if handle is not None:
                 _replace_content(handle, session_id)
+        if pipe:
+            _write_private(args.session_file, session_id)
         if report is not None:
             _write_report(args.report, report)
     return EXIT_OK
@@ -273,9 +317,26 @@ def _build_parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     """Run one command and return its process exit code."""
-    args = _build_parser().parse_args(argv)
+    words = sys.argv[1:] if argv is None else argv
+    if words[:1] not in (["pseudonymize"], ["restore"]):
+        return _run(_build_parser().parse_args(words))
+    if sys.stderr is not None and _redirected_file(sys.stderr) is None:
+        return _run(_build_parser().parse_args(words))
+    # Messages for a file wait until the end, when every path can be compared with that file.
+    held, errors, args = io.StringIO(), sys.stderr, None
     try:
-        if args.command in ("pseudonymize", "restore") and _messages_hit_a_file(args):
+        with redirect_stderr(held):
+            args = _build_parser().parse_args(words)
+            return _run(args)
+    finally:
+        possible = [part for word in words for part in (word, word.partition("=")[2])]
+        if errors is not None and not (_errors_go_to(possible) if args is None else _messages_hit(args)):
+            errors.write(held.getvalue())
+
+
+def _run(args: argparse.Namespace) -> int:
+    try:
+        if args.command in ("pseudonymize", "restore") and _messages_hit(args):
             return EXIT_ERROR
         # before anything is read, restored or written, so a refused path leaves nothing behind
         for target in (getattr(args, "out", None), getattr(args, "session_file", None)):

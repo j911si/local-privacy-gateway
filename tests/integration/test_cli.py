@@ -393,6 +393,143 @@ def test_an_unusable_session_file_keeps_the_existing_output(
     assert saved.read_text(encoding="utf-8") == "before"
 
 
+def _pgw_with_messages_in(
+    env: dict[str, str], messages: Path, *args: str, mode: str = "r+b", **streams: object
+) -> subprocess.CompletedProcess[str]:
+    """Run pgw with stderr opened on `messages` without emptying it, like `2<>file` or `2>>file`."""
+    with messages.open(mode) as handle:
+        return subprocess.run(
+            [sys.executable, "-m", "privacy_gateway.cli", *args], env={**os.environ, **env},
+            check=False, encoding="utf-8", stderr=handle,
+            **{"stdin": subprocess.DEVNULL, "stdout": subprocess.PIPE, **streams},
+        )  # fmt: skip
+
+
+@pytest.mark.parametrize("mode", ["r+b", "ab"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("pseudonymize", "in.txt", "--out", "in.txt/child"),
+        ("pseudonymize", "in.txt/child", "--out", "in.txt"),
+        ("restore", "in.txt", "--session", "x", "--out", "in.txt/child"),
+        ("restore", "in.txt"),  # argparse: --session is missing
+        ("restore", "--out=in.txt"),
+    ],
+)
+def test_no_failed_check_writes_into_a_named_file(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...], mode: str
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    full = [word.replace("in.txt", str(source)) for word in args]
+    result = _pgw_with_messages_in(gateway_env, source, *full, mode=mode)
+    assert result.returncode in (1, 2)
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("session_file", [None, "."])
+def test_messages_spare_an_output_that_is_reachable_only_during_the_run(
+    gateway_env: dict[str, str], tmp_path: Path, session_file: str | None
+) -> None:
+    source, saved = tmp_path / "in.txt", tmp_path / "saved.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    saved.write_text("before", encoding="utf-8")
+    env = {**gateway_env, "PGW_AUDIT_LOG": str(tmp_path / "later" / "audit.jsonl")}
+    args = ["pseudonymize", str(source), "--out", f"{tmp_path}/later/../saved.txt"]
+    args += [] if session_file is None else ["--session-file", session_file]
+    assert _pgw_with_messages_in(env, saved, *args).returncode == 1
+    assert saved.read_text(encoding="utf-8") == "before"
+
+
+def test_messages_still_reach_a_log_file(gateway_env: dict[str, str], tmp_path: Path) -> None:
+    source, log = tmp_path / "in.txt", tmp_path / "log"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    log.write_text("old\n", encoding="utf-8")
+    with log.open("rb") as unused:  # standard input is not the input here
+        made = _pgw_with_messages_in(
+            gateway_env, log, "pseudonymize", str(source), mode="ab", stdin=unused
+        )
+    assert made.returncode == 0
+    assert _pgw_with_messages_in(gateway_env, log, "restore", mode="ab").returncode == 2
+    text = log.read_text(encoding="utf-8")
+    assert text.startswith("old\n")
+    assert "\nsession: " in text
+    assert "--session" in text
+
+
+def test_both_streams_can_share_one_new_file(gateway_env: dict[str, str], tmp_path: Path) -> None:
+    source, both = tmp_path / "in.txt", tmp_path / "both"
+    source.write_text("kein Fund", encoding="utf-8")
+    both.touch()
+    with both.open("ab") as out:
+        made = _pgw_with_messages_in(
+            gateway_env, both, "pseudonymize", str(source), mode="ab", stdout=out
+        )
+    assert made.returncode == 0
+    text = both.read_text(encoding="utf-8")
+    assert "kein Fund" in text
+    assert "session: " in text
+
+
+@pytest.mark.posix_only
+def test_a_closed_standard_error_is_no_failure(gateway_env: dict[str, str], tmp_path: Path) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    script = 'exec "$0" -m privacy_gateway.cli "$@" 2>&-'
+    env = {**os.environ, **gateway_env}
+    call = ["sh", "-c", script, sys.executable]
+    made = subprocess.run(
+        [*call, "pseudonymize", str(source), "--session-key", "k"],
+        env=env, stdout=subprocess.PIPE, encoding="utf-8", check=False,
+    )  # fmt: skip
+    assert made.returncode == 0
+    assert "IBAN_" in made.stdout
+    assert "session:" not in made.stdout
+    failed = subprocess.run(
+        [*call, "restore", str(source), "--session", "x"],
+        env=env, stdout=subprocess.PIPE, encoding="utf-8", check=False,
+    )  # fmt: skip
+    assert (failed.returncode, failed.stdout) == (1, "")
+
+
+@pytest.mark.posix_only
+def test_two_named_pipes_are_written_one_after_the_other(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    data, session = tmp_path / "data", tmp_path / "session"
+    os.mkfifo(data)
+    os.mkfifo(session)
+    with subprocess.Popen(["cat", data, session], stdout=subprocess.PIPE, encoding="utf-8") as reader:
+        try:
+            made = subprocess.run(
+                [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", "--out", str(data), "--session-file", str(session)],
+                env={**os.environ, **gateway_env}, input=f"IBAN {IBAN}", capture_output=True,
+                encoding="utf-8", check=False, timeout=20,
+            )  # fmt: skip
+            read = reader.communicate(timeout=20)[0]
+        finally:
+            reader.kill()
+    assert made.returncode == 0
+    assert read.startswith("IBAN <IBAN_")
+    assert read.endswith(made.stderr.rsplit("session: ", 1)[1].strip())
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_a_failed_output_leaves_no_new_session_file(
+    gateway_env: dict[str, str], tmp_path: Path, existing: bool
+) -> None:
+    session_file = tmp_path / "new.sid"
+    if existing:
+        session_file.touch()
+    result = run(
+        gateway_env, "pseudonymize", "--out", str(tmp_path), "--session-file", str(session_file),
+        stdin=f"IBAN {IBAN}",
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert session_file.exists() is existing
+
+
 def test_the_open_file_is_compared_before_it_is_emptied(tmp_path: Path) -> None:
     source = tmp_path / "in.txt"
     source.write_text("before", encoding="utf-8")
