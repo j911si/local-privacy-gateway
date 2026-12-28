@@ -1570,11 +1570,13 @@ Supporting properties:
 - **Output that stays after an error.** Some systems report a failed write only when the file is
   closed. `pgw` then ends with exit code 1, but the file stays, possibly complete. After
   `pgw restore` it holds the original values, so delete it if you do not need it.
-- **Session id written last.** `--out` is already replaced when the session id is written. If that
-  fails, the id is only on standard error. This happens with a full disk, with a device or pipe that
-  takes no data, and on Linux with a named pipe of another user in a shared folder such as `/tmp`,
-  which the system can refuse to open although it looks writable. After an error an empty session
-  file can stay, for example behind a dangling link.
+- **Session id written last.** `pgw` first replaces `--out`, then writes the session id to standard
+  error and at last to `--session-file`. If that last step fails, `--out` is already replaced, and
+  the session file can hold nothing, a part of the id or all of it; use the id from standard error.
+  This happens with a full disk, with a device or pipe that takes no data, and on Linux with a named
+  pipe of another user in a shared folder such as `/tmp`, which the system can refuse to open
+  although it looks writable. After an error an empty session file can stay, for example behind a
+  dangling link.
 - **Audit log.** The check against input and outputs does not cover `2>>` on the audit log, which puts
   the session id there, nor a path through a folder that does not exist yet (`later/../in.txt`).
 - **`pgw` inside a Python program.** If the program replaces the standard streams, the checks of
