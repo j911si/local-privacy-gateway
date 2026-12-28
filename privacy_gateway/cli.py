@@ -239,9 +239,12 @@ def _pseudonymize(args: argparse.Namespace) -> int:
                 _replace_content(handle, session_id)
         if pipe:
             if isinstance(sys.stderr, _HeldMessages):  # the reader may wait for the message first
-                sys.stderr.release(_messages_hit(args))
+                if _messages_hit(args):
+                    raise PrivacyGatewayError("standard error goes into the input or an output")
+                sys.stderr.release(harmful=False)
             with _open_private(args.session_file, source) as handle:
-                if not stat.S_ISFIFO(os.fstat(handle.fileno()).st_mode):
+                opened = os.fstat(handle.fileno())
+                if not (stat.S_ISFIFO(opened.st_mode) and os.path.samestat(opened, existing)):
                     raise PrivacyGatewayError("--session-file is no longer the named pipe it was")
                 handle.write(session_id)
         if report is not None:
@@ -342,26 +345,41 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run one command and return its process exit code."""
     words = sys.argv[1:] if argv is None else argv
-    try:
-        direct = sys.stderr is not None and _redirected_file(sys.stderr) is None
-    except OSError:
-        direct = False
-    if direct:
+    if not _messages_wait(words):
         return _run(_build_parser().parse_args(words))
-    # Messages for a file wait until the end, when every path can be compared with that file.
     held, args = _HeldMessages(sys.stderr), None
     try:
         with redirect_stderr(held):
             args = _build_parser().parse_args(words)
-            if args.command in FILE_COMMANDS:
-                return _run(args)
-        return _run(args)
+            return _run(args)
     finally:
-        if args is None:  # a wrong call: any word can be a path, and the input can be redirected
+        if args is None:  # a wrong call: any word can be a path
             possible = [part for word in words for part in (word, word.partition("=")[2])]
-            held.release(_errors_go_to(possible, True))
-        elif args.command in FILE_COMMANDS:
+            held.release(_errors_go_to(possible, _reads_stdin(words)))
+        else:
             held.release(_messages_hit(args))
+
+
+def _messages_wait(words: Sequence[str]) -> bool:
+    """Whether messages wait until the end, when every path can be compared with their file."""
+    if sys.stderr is None:
+        return words[:1] in (["pseudonymize"], ["restore"])
+    if words and words[0] in COMMANDS and words[0] not in FILE_COMMANDS:
+        return False
+    try:
+        return _redirected_file(sys.stderr) is not None
+    except OSError:
+        return True
+
+
+def _reads_stdin(words: Sequence[str]) -> bool:
+    """Whether a wrong call may mean standard input: no word after the command names a file."""
+    names = [
+        word
+        for before, word in zip(["", *words], words, strict=False)
+        if word == "-" or not (word.startswith("-") or (before.startswith("--") and "=" not in before))
+    ]
+    return len(names) < 2 or names[1] == "-"
 
 
 def _run(args: argparse.Namespace) -> int:

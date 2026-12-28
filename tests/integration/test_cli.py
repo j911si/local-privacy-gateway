@@ -451,6 +451,41 @@ def test_a_wrong_call_writes_no_usage_message_into_the_input(
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
 
 
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("classes", "--bad"),
+        ("vault", "purge"),
+        ("vault", "purge", "--older-than", "LOG"),
+        ("validate", "in.txt", "--bad"),
+        ("restore", "in.txt"),
+    ],
+)
+def test_a_wrong_call_is_reported_in_a_log_that_is_no_input(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...]
+) -> None:
+    log = tmp_path / "log"
+    log.write_text("old\n", encoding="utf-8")
+    full = [word.replace("LOG", str(log)) for word in args]
+    with log.open("rb") as unused:
+        result = _pgw_with_messages_in(gateway_env, log, *full, mode="ab", stdin=unused)
+    assert result.returncode == 2
+    assert log.read_text(encoding="utf-8").startswith("old\nusage: ")
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("args", [(), ("classes", "--bad"), ("vault", "purge")])
+def test_a_wrong_call_with_closed_standard_error_shows_the_usage(
+    gateway_env: dict[str, str], args: tuple[str, ...]
+) -> None:
+    result = subprocess.run(
+        ["sh", "-c", 'exec "$0" -m privacy_gateway.cli "$@" 2>&-', sys.executable, *args],
+        env={**os.environ, **gateway_env}, stdout=subprocess.PIPE, encoding="utf-8", check=False,
+    )  # fmt: skip
+    assert result.returncode == 2
+    assert result.stdout.startswith("usage: ")
+
+
 FSTAT_FAILS = """
 import os, sys
 real, broken = os.fstat, int(sys.argv[1])
@@ -578,7 +613,7 @@ def test_two_named_pipes_are_written_one_after_the_other(
 
 
 @pytest.mark.posix_only
-@pytest.mark.parametrize("becomes", ["input", "other", "missing"])
+@pytest.mark.parametrize("becomes", ["input", "other", "pipe", "missing"])
 def test_a_session_pipe_that_is_replaced_during_the_output_gets_nothing(
     gateway_env: dict[str, str], tmp_path: Path, becomes: str
 ) -> None:
@@ -588,6 +623,9 @@ def test_a_session_pipe_that_is_replaced_during_the_output_gets_nothing(
     other.write_text("before", encoding="utf-8")
     os.mkfifo(data)
     os.mkfifo(session)
+    os.mkfifo(tmp_path / "pipe")
+    listening = os.open(tmp_path / "pipe", os.O_RDONLY | os.O_NONBLOCK)
+    targets = {"input": source, "other": other, "pipe": tmp_path / "pipe"}
     with subprocess.Popen(
         [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", str(source), "--out", str(data), "--session-file", str(session)],
         env={**os.environ, **gateway_env}, stderr=subprocess.PIPE, encoding="utf-8",
@@ -597,17 +635,46 @@ def test_a_session_pipe_that_is_replaced_during_the_output_gets_nothing(
                 read = reader.read(1)
                 session.unlink()
                 if becomes != "missing":
-                    session.hardlink_to(source if becomes == "input" else other)
+                    session.hardlink_to(targets[becomes])
                 read += reader.read()
             messages = made.communicate(timeout=20)[1]
         finally:
             made.kill()
+    received = os.read(listening, 100)
+    os.close(listening)
+    assert received == b""
     assert read == text
     assert source.read_text(encoding="utf-8") == text
     assert other.read_text(encoding="utf-8") == "before"
     assert made.returncode == 1
     assert "--session-file" in messages
     assert session.exists() is (becomes != "missing")
+
+
+@pytest.mark.posix_only
+def test_a_session_pipe_is_not_awaited_when_the_session_cannot_be_announced(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    source, log, data, session = (tmp_path / name for name in ("in.txt", "log", "data", "sid"))
+    text = "abc\n" * 65536
+    source.write_text(text, encoding="utf-8")
+    os.mkfifo(data)
+    os.mkfifo(session)  # nobody reads it, a reader may wait for the message in the log
+    with log.open("wb") as messages, subprocess.Popen(
+        [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", str(source), "--out", str(data), "--session-file", str(session)],
+        env={**os.environ, **gateway_env}, stderr=messages,
+    ) as made:  # fmt: skip
+        try:
+            with data.open(encoding="utf-8") as reader:
+                read = reader.read(1)
+                data.unlink()
+                data.hardlink_to(log)
+                read += reader.read()
+            code = made.wait(timeout=20)
+        finally:
+            made.kill()
+    assert (code, read) == (1, text)
+    assert log.read_text(encoding="utf-8") == ""
 
 
 @pytest.mark.posix_only
