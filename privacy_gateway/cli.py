@@ -28,6 +28,7 @@ EXIT_FAIL_CLOSED = 2
 REPORT_FORMATS = ("json", "text")
 RESTORE_MODES = ("strict", "lenient")
 LINE_ENDING = re.compile(r"\r\n|\r|\n")
+FILE_COMMANDS = ("pseudonymize", "restore")
 NO_FILE = {errno.ENOENT, errno.ENOTDIR, errno.ELOOP, errno.ENAMETOOLONG}
 
 
@@ -84,21 +85,39 @@ def _refuse_overwriting(args: argparse.Namespace) -> None:
         raise PrivacyGatewayError(f"--session-file is the file behind {first_name}, choose another file")
 
 
+class _HeldMessages(io.StringIO):
+    """Messages for a file, kept back until every path can be compared with that file."""
+
+    def __init__(self, target: TextIO | None) -> None:
+        super().__init__()
+        self.target = target
+
+    def release(self, harmful: bool) -> None:
+        text = self.getvalue()
+        self.seek(0)
+        self.truncate()
+        if text and self.target is not None and not harmful:
+            self.target.write(text)
+            self.target.flush()
+
+
 def _messages_hit(args: argparse.Namespace) -> bool:
     """Whether standard error goes into the input or a named output, where a message does harm."""
     named = [args.out, getattr(args, "session_file", None)]
-    if args.file == "-":
-        source = _redirected_file(sys.stdin)
-    else:
-        source, named = None, [args.file, *named]
-    return _errors_go_to([path for path in named if path is not None], source)
+    if args.file != "-":
+        named.append(args.file)
+    return _errors_go_to([path for path in named if path is not None], args.file == "-")
 
 
-def _errors_go_to(paths: Sequence[str | Path], source: os.stat_result | None = None) -> bool:
-    """Compare the real standard error, also while the messages are held back; True when unsure."""
-    errors = _redirected_file(sys.__stderr__)
-    if errors is None:
-        return False
+def _errors_go_to(paths: Sequence[str | Path], stdin: bool) -> bool:
+    """Compare the file the messages end in, also while they are held back; True when unsure."""
+    try:
+        errors = _redirected_file(sys.stderr.target if isinstance(sys.stderr, _HeldMessages) else sys.stderr)
+        if errors is None:
+            return False
+        source = _redirected_file(sys.stdin) if stdin else None
+    except OSError:
+        return True
     if source is not None and os.path.samestat(errors, source):
         return True
     for path in paths:
@@ -219,7 +238,12 @@ def _pseudonymize(args: argparse.Namespace) -> int:
             if handle is not None:
                 _replace_content(handle, session_id)
         if pipe:
-            _write_private(args.session_file, session_id)
+            if isinstance(sys.stderr, _HeldMessages):  # the reader may wait for the message first
+                sys.stderr.release(_messages_hit(args))
+            with _open_private(args.session_file, source) as handle:
+                if not stat.S_ISFIFO(os.fstat(handle.fileno()).st_mode):
+                    raise PrivacyGatewayError("--session-file is no longer the named pipe it was")
+                handle.write(session_id)
         if report is not None:
             _write_report(args.report, report)
     return EXIT_OK
@@ -318,31 +342,37 @@ def _build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run one command and return its process exit code."""
     words = sys.argv[1:] if argv is None else argv
-    if words[:1] not in (["pseudonymize"], ["restore"]):
-        return _run(_build_parser().parse_args(words))
-    if sys.stderr is not None and _redirected_file(sys.stderr) is None:
+    try:
+        direct = sys.stderr is not None and _redirected_file(sys.stderr) is None
+    except OSError:
+        direct = False
+    if direct:
         return _run(_build_parser().parse_args(words))
     # Messages for a file wait until the end, when every path can be compared with that file.
-    held, errors, args = io.StringIO(), sys.stderr, None
+    held, args = _HeldMessages(sys.stderr), None
     try:
         with redirect_stderr(held):
             args = _build_parser().parse_args(words)
-            return _run(args)
+            if args.command in FILE_COMMANDS:
+                return _run(args)
+        return _run(args)
     finally:
-        possible = [part for word in words for part in (word, word.partition("=")[2])]
-        if errors is not None and not (_errors_go_to(possible) if args is None else _messages_hit(args)):
-            errors.write(held.getvalue())
+        if args is None:  # a wrong call: any word can be a path, and the input can be redirected
+            possible = [part for word in words for part in (word, word.partition("=")[2])]
+            held.release(_errors_go_to(possible, True))
+        elif args.command in FILE_COMMANDS:
+            held.release(_messages_hit(args))
 
 
 def _run(args: argparse.Namespace) -> int:
     try:
-        if args.command in ("pseudonymize", "restore") and _messages_hit(args):
+        if args.command in FILE_COMMANDS and _messages_hit(args):
             return EXIT_ERROR
         # before anything is read, restored or written, so a refused path leaves nothing behind
         for target in (getattr(args, "out", None), getattr(args, "session_file", None)):
             if target is not None:
                 refuse_remote_location(target)
-        if args.command in ("pseudonymize", "restore"):
+        if args.command in FILE_COMMANDS:
             _refuse_overwriting(args)
         return COMMANDS[args.command](args)
     except PrivacyGatewayError as exc:

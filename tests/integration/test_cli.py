@@ -4,6 +4,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+import time
 from itertools import product
 from pathlib import Path
 from typing import IO, Any
@@ -427,6 +428,67 @@ def test_no_failed_check_writes_into_a_named_file(
     assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
 
 
+@pytest.mark.parametrize("mode", ["r+b", "ab"])
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("restore", "-"),
+        ("restore",),
+        ("pseudonymize", "--report", "invalid"),
+        ("--bad", "restore", "in.txt", "--session", "x"),
+        ("restor", "in.txt"),
+    ],
+)
+def test_a_wrong_call_writes_no_usage_message_into_the_input(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...], mode: str
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    full = [word.replace("in.txt", str(source)) for word in args]
+    with source.open("rb") as stdin:
+        result = _pgw_with_messages_in(gateway_env, source, *full, mode=mode, stdin=stdin)
+    assert result.returncode == 2
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+FSTAT_FAILS = """
+import os, sys
+real, broken = os.fstat, int(sys.argv[1])
+def fstat(descriptor):
+    if descriptor == broken:
+        raise OSError(5, "synthetic")
+    return real(descriptor)
+os.fstat = fstat
+from privacy_gateway.cli import main
+sys.exit(main(sys.argv[2:]))
+"""
+
+
+@pytest.mark.parametrize("descriptor", [0, 2])
+@pytest.mark.parametrize("args", [("restore", "-", "--session", "x"), ("restore", "-")])
+def test_a_stream_that_cannot_be_inspected_gets_no_message(
+    gateway_env: dict[str, str], tmp_path: Path, args: tuple[str, ...], descriptor: int
+) -> None:
+    source = tmp_path / "in.txt"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    with source.open("rb") as stdin, source.open("r+b") as messages:
+        result = subprocess.run(
+            [sys.executable, "-c", FSTAT_FAILS, str(descriptor), *args], cwd=REPO_ROOT,
+            env={**os.environ, **gateway_env}, stdin=stdin, stdout=subprocess.PIPE, stderr=messages, check=False,
+        )  # fmt: skip
+    assert result.returncode in (1, 2)
+    assert source.read_text(encoding="utf-8") == f"IBAN {IBAN}"
+
+
+def test_an_uninspectable_input_is_still_reported_outside_a_file(gateway_env: dict[str, str]) -> None:
+    result = subprocess.run(
+        [sys.executable, "-c", FSTAT_FAILS, "0", "restore", "-", "--session", "x"], cwd=REPO_ROOT,
+        env={**os.environ, **gateway_env}, input="", capture_output=True, encoding="utf-8", check=False,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert result.stderr.startswith("error: ")
+
+
 @pytest.mark.posix_only
 @pytest.mark.parametrize("session_file", [None, "."])
 def test_messages_spare_an_output_that_is_reachable_only_during_the_run(
@@ -513,6 +575,67 @@ def test_two_named_pipes_are_written_one_after_the_other(
     assert made.returncode == 0
     assert read.startswith("IBAN <IBAN_")
     assert read.endswith(made.stderr.rsplit("session: ", 1)[1].strip())
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("becomes", ["input", "other", "missing"])
+def test_a_session_pipe_that_is_replaced_during_the_output_gets_nothing(
+    gateway_env: dict[str, str], tmp_path: Path, becomes: str
+) -> None:
+    source, other, data, session = (tmp_path / name for name in ("in.txt", "other", "data", "sid"))
+    text = "abc\n" * 65536  # more than a pipe holds, so the output waits for the reader
+    source.write_text(text, encoding="utf-8")
+    other.write_text("before", encoding="utf-8")
+    os.mkfifo(data)
+    os.mkfifo(session)
+    with subprocess.Popen(
+        [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", str(source), "--out", str(data), "--session-file", str(session)],
+        env={**os.environ, **gateway_env}, stderr=subprocess.PIPE, encoding="utf-8",
+    ) as made:  # fmt: skip
+        try:
+            with data.open(encoding="utf-8") as reader:
+                read = reader.read(1)
+                session.unlink()
+                if becomes != "missing":
+                    session.hardlink_to(source if becomes == "input" else other)
+                read += reader.read()
+            messages = made.communicate(timeout=20)[1]
+        finally:
+            made.kill()
+    assert read == text
+    assert source.read_text(encoding="utf-8") == text
+    assert other.read_text(encoding="utf-8") == "before"
+    assert made.returncode == 1
+    assert "--session-file" in messages
+    assert session.exists() is (becomes != "missing")
+
+
+@pytest.mark.posix_only
+def test_the_session_is_announced_in_a_log_file_before_its_pipe_is_opened(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    out, log, session = tmp_path / "out.txt", tmp_path / "log", tmp_path / "sid"
+    os.mkfifo(session)
+    with log.open("wb") as messages, subprocess.Popen(
+        [sys.executable, "-m", "privacy_gateway.cli", "pseudonymize", "--out", str(out), "--session-file", str(session)],
+        env={**os.environ, **gateway_env}, stdin=subprocess.PIPE, stderr=messages, encoding="utf-8",
+    ) as made:  # fmt: skip
+        try:
+            made.stdin.write(f"IBAN {IBAN}")
+            made.stdin.close()
+            deadline = time.monotonic() + 20
+            while "session: " not in log.read_text(encoding="utf-8") and time.monotonic() < deadline:
+                time.sleep(0.05)
+            announced = log.read_text(encoding="utf-8")
+            reader = os.open(session, os.O_RDONLY | os.O_NONBLOCK)  # a waiting pgw goes on
+            made.wait(timeout=20)
+            session_id = os.read(reader, 100).decode()
+            os.close(reader)
+        finally:
+            made.kill()
+    assert made.returncode == 0
+    assert announced.rstrip().endswith(f"session: {session_id}")
+    assert log.read_text(encoding="utf-8") == announced
 
 
 @pytest.mark.parametrize("existing", [False, True])
