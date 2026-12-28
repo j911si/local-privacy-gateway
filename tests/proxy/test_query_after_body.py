@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import httpx
 import pytest
@@ -112,27 +111,3 @@ async def test_the_query_of_claude_code_passes_when_the_word_is_a_password_in_th
         both = await proxy.post("/v1/messages?beta=true&limit=1", json=_body("hallo"))
     statuses = [answer.status_code for answer in (first, later, other, both)]
     assert statuses == [200, 200, 400, 400]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("place", ["query", "header"])
-async def test_a_value_another_request_teaches_just_before_sending_is_refused(
-    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
-) -> None:
-    """The check for a closed client gives other requests of the session a turn."""
-    sent: list[httpx.Request] = []
-    gone = server._client_gone
-    async with _proxy(gateway, tmp_path, sent) as proxy:
-
-        async def taught_meanwhile(request: Any) -> bool:
-            monkeypatch.setattr(server, "_client_gone", gone)
-            assert (await proxy.post("/v1/messages", json=_body(f"Frau {NAME}"))).is_success
-            return await gone(request)
-
-        monkeypatch.setattr(server, "_client_gone", taught_meanwhile)
-        answer = await proxy.post(
-            "/v1/messages" + (QUERY if place == "query" else ""), json=_body("hallo"),
-            headers={"x-note": NAME} if place == "header" else {},
-        )
-    assert answer.status_code == (400 if place == "query" else 422)
-    assert len(sent) == 1

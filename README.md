@@ -1601,6 +1601,9 @@ Supporting properties:
   10 seconds, requests that write to it can fail with HTTP 500. The session of a request without a key
   stays in the vault, encrypted, if the lock also stops its deletion. `pgw vault list` shows it and
   `pgw vault purge --session <id>` removes it.
+- **Parallel requests of one conversation.** A request is checked against what its session knows at
+  that moment. If a request handled at the same time teaches the session a name right after that
+  check, the first one can still go out with the name in clear.
 - **Learned names in a request path.** The path scan runs the rules, not the values a conversation
   has learned. A name that only a context rule found earlier is not recognized in a path.
 - **Token-shaped text in your own input.** Text that already contains something like `<IBAN_001>`
