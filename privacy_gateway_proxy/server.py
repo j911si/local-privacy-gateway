@@ -553,6 +553,15 @@ async def _forward(
         record("blocked", "ok", **outcome)
         return _leak_response(LeakageError(audit_trail.as_leaks(blocking)))
 
+    # last wait before sending: a request of the same session can teach it a value meanwhile
+    if await _client_gone(request):
+        _audit(
+            gateway, key, path, fields, session, "rejected", streaming, started, include_system
+        )
+        record("error", "ok", **outcome)
+        _warn_refused(CLIENT_CLOSED, path)
+        return _error("privacy_gateway_disconnected", "client closed the connection", CLIENT_CLOSED)
+
     forwarded = _request_headers(request.headers, len(payload), settings)
     header_hits = _header_hits(forwarded, session, settings)
     # the query again, now with the session of the body and what this body taught it
@@ -578,13 +587,6 @@ async def _forward(
         record("error", "ok", **outcome)
         return _unencodable_header()
     release_slot()
-    if await _client_gone(request):
-        _audit(
-            gateway, key, path, fields, session, "rejected", streaming, started, include_system
-        )
-        record("error", "ok", **outcome)
-        _warn_refused(CLIENT_CLOSED, path)
-        return _error("privacy_gateway_disconnected", "client closed the connection", CLIENT_CLOSED)
     try:
         response = await client.send(upstream_request, stream=True)
     except httpx.HTTPError as exc:

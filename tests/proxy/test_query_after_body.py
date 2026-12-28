@@ -5,12 +5,16 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import Any
 
+import httpx
 import pytest
 
 from privacy_gateway import Gateway
+from privacy_gateway_proxy import server
+from privacy_gateway_proxy.settings import ProxySettings
 
-from ._send import BASE, send
+from ._send import BASE, UPSTREAM, ok_upstream, send
 
 NAME = "Schneider"
 QUERY = f"?beta={NAME}"
@@ -28,6 +32,22 @@ def _body(text: str, *, keyed: bool = True, **extra: object) -> dict:
     if not keyed:
         del body["metadata"]
     return body
+
+
+def _proxy(gateway: Gateway, tmp_path: Path, sent: list[httpx.Request]) -> httpx.AsyncClient:
+    """One application for several requests, so its sessions stay in memory."""
+
+    def upstream(request: httpx.Request) -> httpx.Response:
+        sent.append(request)
+        return ok_upstream(request)
+
+    app = server.create_app(
+        ProxySettings(upstream_base_url=UPSTREAM, audit_dir=tmp_path / "audit"), gateway,
+        client=httpx.AsyncClient(transport=httpx.MockTransport(upstream)),
+    )
+    return httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://127.0.0.1:8787"
+    )
 
 
 @pytest.mark.asyncio
@@ -85,7 +105,34 @@ async def test_the_usual_query_is_still_forwarded(gateway: Gateway, tmp_path: Pa
 async def test_the_query_of_claude_code_passes_when_the_word_is_a_password_in_the_body(
     gateway: Gateway, tmp_path: Path
 ) -> None:
-    body = _body('{"password": "true"}')
-    for query, status in (("beta=true", 200), ("beta=true", 200), ("after_id=true", 400)):
-        run = await send(gateway, tmp_path, body, path=f"/v1/messages?{query}")
-        assert run.status == status
+    async with _proxy(gateway, tmp_path, []) as proxy:
+        first = await proxy.post("/v1/messages?beta=true", json=_body('{"password": "true"}'))
+        later = await proxy.post("/v1/messages?beta=true", json=_body("hallo"))
+        other = await proxy.post("/v1/messages?after_id=true", json=_body("hallo"))
+        both = await proxy.post("/v1/messages?beta=true&limit=1", json=_body("hallo"))
+    statuses = [answer.status_code for answer in (first, later, other, both)]
+    assert statuses == [200, 200, 400, 400]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("place", ["query", "header"])
+async def test_a_value_another_request_teaches_just_before_sending_is_refused(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, place: str
+) -> None:
+    """The check for a closed client gives other requests of the session a turn."""
+    sent: list[httpx.Request] = []
+    gone = server._client_gone
+    async with _proxy(gateway, tmp_path, sent) as proxy:
+
+        async def taught_meanwhile(request: Any) -> bool:
+            monkeypatch.setattr(server, "_client_gone", gone)
+            assert (await proxy.post("/v1/messages", json=_body(f"Frau {NAME}"))).is_success
+            return await gone(request)
+
+        monkeypatch.setattr(server, "_client_gone", taught_meanwhile)
+        answer = await proxy.post(
+            "/v1/messages" + (QUERY if place == "query" else ""), json=_body("hallo"),
+            headers={"x-note": NAME} if place == "header" else {},
+        )
+    assert answer.status_code == (400 if place == "query" else 422)
+    assert len(sent) == 1

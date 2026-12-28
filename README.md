@@ -1316,8 +1316,8 @@ Each line lists every field of the request:
   has `refused`.
 - Query strings are forwarded only with the parameters `beta`, `limit`, `before_id` and `after_id`
   and values of letters, digits and `_.:-` (up to 128 characters); anything else is refused with
-  HTTP 400. The values are scanned twice: before the body is read, and for `/v1/messages` and
-  `/v1/messages/count_tokens` again afterwards, with everything the conversation has taught the
+  HTTP 400. The values are scanned before the body is processed, and for `POST /v1/messages` and
+  `POST /v1/messages/count_tokens` again afterwards, with everything the conversation has taught the
   session. Only the exact query `beta=true`, which Claude Code sends every time, skips the second
   scan. The access log of uvicorn never shows the query.
 
@@ -1598,7 +1598,7 @@ Supporting properties:
   restore exactly, but the model sees three different tokens and cannot tell that they name the
   same person.
 - **A locked vault can keep a request session.** If another process locks the vault for more than
-  10 seconds, requests that write to it fail with HTTP 500. The session of a request without a key
+  10 seconds, requests that write to it can fail with HTTP 500. The session of a request without a key
   stays in the vault, encrypted, if the lock also stops its deletion. `pgw vault list` shows it and
   `pgw vault purge --session <id>` removes it.
 - **Learned names in a request path.** The path scan runs the rules, not the values a conversation
