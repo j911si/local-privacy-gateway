@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import stat
 import threading
 from collections.abc import Callable
 from datetime import UTC, date, datetime
@@ -123,7 +124,17 @@ class AuditLog:
             os.fchmod(descriptor, 0o600)
         with self._lock, os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             refuse_if_open(descriptor, self._path)
-            handle.write(lines)
+            handle.write(_line_start(descriptor, self._path) + lines)
+
+
+def _line_start(descriptor: int, path: Path) -> str:
+    """A line break if a failed write left a piece of a line, so that it spoils only itself."""
+    info = os.fstat(descriptor)
+    if not stat.S_ISREG(info.st_mode) or not info.st_size:
+        return ""
+    with open(path, "rb") as handle:
+        handle.seek(-1, os.SEEK_END)
+        return "" if handle.read(1) == b"\n" else "\n"
 
 
 def error_code(exc: BaseException) -> str:
@@ -190,7 +201,8 @@ class RequestAuditLog:
             os.fchmod(descriptor, 0o600)
         with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
             refuse_if_open(descriptor, path)
-            handle.write(json.dumps(record, ensure_ascii=False) + "\n")
+            line = json.dumps(record, ensure_ascii=False) + "\n"
+            handle.write(_line_start(descriptor, path) + line)
         return path
 
 

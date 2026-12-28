@@ -1398,6 +1398,35 @@ async def test_an_audit_line_the_checking_thread_cannot_write_is_reported_after_
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_a_failed_purge_does_not_hide_a_failed_audit_line(
+    gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hold: Hold,
+    caplog: pytest.LogCaptureFixture, cancel: bool,
+) -> None:
+    def broken(self: Any, event: str, fields: dict[str, object]) -> None:
+        hold.block()
+        monkeypatch.setattr(Vault, "purge", locked)
+        raise PermissionError(f"synthetic {MAIL}")
+
+    def locked(*args: Any) -> None:
+        raise sqlite3.OperationalError("synthetic")
+
+    monkeypatch.setattr(audit_module.RequestAuditLog, "write", broken)
+    app = _app(gateway, Upstream(), tmp_path)
+    call = Call(app, _body("Frau Schneider"), None, query="beta=Schneider")
+    await hold.reached()
+    if cancel:
+        call.task.cancel()
+        await asyncio.sleep(0.05)
+    hold.gate.set()
+    await asyncio.wait([call.task], timeout=WAIT_S)
+
+    told = caplog.text if cancel else str(call.task.exception())
+    assert "failed: OperationalError after PermissionError" in told
+    assert "synthetic" not in told and MAIL not in told
+
+
+@pytest.mark.asyncio
 async def test_a_failed_purge_at_shutdown_is_named_and_frees_the_gateway(
     gateway: Gateway, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,

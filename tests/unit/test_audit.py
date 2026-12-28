@@ -260,3 +260,18 @@ def test_rotate_returns_what_it_removed(tmp_path: Path) -> None:
     old = _daily(tmp_path, "2026-01-01")
     _daily(tmp_path, "2026-11-01")
     assert rotate(tmp_path, date(2026, 11, 9)) == [old]
+
+
+@pytest.mark.parametrize("daily", [False, True])
+def test_a_line_after_an_unfinished_one_stays_readable(tmp_path: Path, daily: bool) -> None:
+    log = RequestAuditLog(tmp_path) if daily else AuditLog(tmp_path / "audit.jsonl")
+    write = (lambda: log.write("x", {"n": 1})) if daily else (lambda: log.vault_purge(1))
+    write()
+    (path,) = tmp_path.iterdir()
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write('{"cut')  # a full disk ended this write
+    write()
+    write()
+    first, cut, *later = path.read_text(encoding="utf-8").splitlines()
+    assert cut == '{"cut'
+    assert len([json.loads(line) for line in (first, *later)]) == 3

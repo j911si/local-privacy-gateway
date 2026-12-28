@@ -347,6 +347,14 @@ def _write_audit(write: Callable[..., Any], *args: Any, **fields: Any) -> None:
         held.add(write, *args, **fields)
 
 
+def _error_codes(exc: BaseException) -> str:
+    """The code of an error and of those it hides: a failed purge must not hide an audit line."""
+    codes = [error_code(exc)]
+    while (exc := exc.__context__) is not None:
+        codes.append(error_code(exc))
+    return " after ".join(codes)
+
+
 async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args: Any) -> Any:
     """Run `job` in the worker thread; a cancelled caller still waits until its turn has ended.
 
@@ -359,7 +367,7 @@ async def _in_worker(worker: ThreadPoolExecutor, job: Callable[..., Any], *args:
         try:
             return (job(*args) if cancelled is None else None), None
         except Exception as exc:  # noqa: BLE001 - by code only
-            return None, error_code(exc)
+            return None, _error_codes(exc)
 
     # an empty context: from Python 3.14 on a thread may inherit the one of a request
     future = asyncio.wrap_future(worker.submit(Context().run, unless_cancelled))

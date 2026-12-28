@@ -20,6 +20,10 @@ All notable changes to this project are documented in this file. The format foll
   of room. Each of its writes is tried once, also for a cancelled request, and the service log gets
   the number of failed writes without their text. The lines of a check are written by the thread that
   checks.
+- If the disk hangs for good, requests wait without a limit in time, number or memory, and the proxy
+  does not end by itself. The README describes this as a [known limit](README.md#known-limits).
+- After a write that ended in the middle of an audit line, the next line starts on a new one.
+  Before, both were unreadable.
 - A request that is cancelled or fails before it has a line in the request log gets one with
   `verdict: error`.
 - After SIGTERM running answers have 30 s, then they are cancelled. Before, the proxy waited for them
@@ -34,8 +38,11 @@ All notable changes to this project are documented in this file. The format foll
   shutdown. These attempts can fail too; the session then remains until
   `pgw vault purge --older-than` removes it. Before, an aborted stream could leave such a session in the vault.
 - An error inside a check reaches the logs only as the name of a built-in, SQLite or own exception
-  type, else as `other`, and without its text.
-- If both a header and the query string carry a finding, the answer is 422 as for the header alone.
+  type, else as `other`, and without its text. If a second error follows, such as a failed purge
+  after an audit line that could not be written, both are named.
+- If a header carries a finding and the query string holds a name that only the body made
+  recognizable, the answer is 422 as for the header alone. A value the rules find in the query on
+  their own still gets 400 first.
 - On shutdown the proxy closes its vault after the checks that are still running.
 - `create_app` refuses a gateway whose vault is already open or that serves another application.
 - `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through

@@ -1228,10 +1228,21 @@ Before 0.2.4 `/health` and the stream stood still for the whole check. Larger te
 waits.
 
 The audit lines of the event loop are written by a second thread with room for 64 jobs. A request
-that finds no room waits with its lines until there is some; no line is dropped for lack of room.
-If the disk hangs, answers and refusals wait for their lines without a time limit, and the number of
-waiting requests is not limited. `/health` still answers. If the disk reports an error instead, each
-line is tried once, the answer is held back and the service log gets the number of failed writes.
+that finds no room waits with its lines until there is some; no line is dropped for lack of room. If
+the disk reports an error, each line is tried once, the answer is held back and the service log gets
+the number of failed writes. A write that ends in the middle of a line leaves an unreadable piece in
+the file; the next line starts on a new one.
+
+If the disk hangs instead, answers and refusals wait for their lines without a time limit. Neither
+the number of waiting requests nor their memory is limited, so on a disk that hangs for good the
+proxy can use up the memory of the machine. `/health` does not check the disk: it goes on answering
+with status 200 as long as the service log can be written. If the service log is on the hanging
+disk, the whole proxy can stop. Watch the disk separately, cap the memory of the service and restart
+it in such a case.
+
+Restored values wait for their audit line, the request does not: it goes to the provider, with its
+placeholders, before its line in the request log is written. After a crash at that moment it was
+sent and has no line.
 
 After SIGTERM the proxy takes no new connections. Running requests get 30 s, then they are
 cancelled; they still wait for their audit lines. For up to 10 s more the proxy closes the vault and
@@ -1358,8 +1369,8 @@ Each line lists every field of the request:
   scan. The access log of uvicorn never shows the query.
 - A request that is cancelled or fails before it has a line gets one with `verdict: error`, without
   fields. It may already have been sent when it was cancelled. Requests that are passed through
-  unchanged have no line, as before. While the proxy shuts down, a new request gets 503 and only a
-  warning in the service log.
+  unchanged have no line, as before. While the proxy shuts down it accepts no new connections; a
+  request on a connection that is still open gets 503 and only a warning in the service log.
 
 `session` is a random audit id of 12 hex characters (`secrets.token_hex(6)`). The proxy draws
 it the first time it sees a session key and keeps the pair in memory only (the 4096 most recent
@@ -1625,6 +1636,9 @@ Supporting properties:
   bound the body size and the admitted requests, but pseudonymization has no time budget; the rescan
   stops after 10 s with 503. The default rules run in linear time. A pattern you change in your YAML
   uses the plain regex scan and has no such guarantee.
+- **A disk that hangs for good stops the proxy.** Requests wait for their audit lines without a time
+  limit and use memory without a limit, and the proxy does not end by itself after SIGTERM. What is
+  killed then has no audit line. See [availability limits](#availability-limits).
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.
