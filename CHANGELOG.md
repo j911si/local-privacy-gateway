@@ -9,11 +9,18 @@ All notable changes to this project are documented in this file. The format foll
 ### Changed
 - The proxy checks requests in one worker thread instead of on its event loop. While a large request
   is checked, `/health` and streamed answers of other conversations go on. Still only one request is
-  checked at a time, and the others wait for it. `/health` can still take seconds when an answer
-  streams at the same moment; the availability limits in the README have the measurements.
+  checked at a time, and the others wait for it. The availability limits in the README have the
+  measurements.
+- The proxy writes the audit lines of streamed answers and refused requests in a second thread. The
+  restore lines of a piece are in the file before the piece is sent; if they cannot be written, the
+  piece is held back. The line about a restored tool call still follows after the call was sent.
 - An answer is restored from the mappings the session had when its request was cleared for sending.
 - A session without a key is purged from the vault before its request goes upstream. If the purge
-  fails, nothing is sent. Before, an aborted stream could leave such a session in the vault.
+  fails, nothing is sent, and the proxy tries again before the next check, once a minute and on
+  shutdown. These attempts can fail too; the session then remains until
+  `pgw vault purge --older-than` removes it. Before, an aborted stream could leave such a session in the vault.
+- An error inside a check reaches the service log by exception type only, without its text.
+- If both a header and the query string carry a finding, the answer is 422 as for the header alone.
 - On shutdown the proxy closes its vault after the checks that are still running.
 - `create_app` refuses a gateway whose vault is already open or that serves another application.
 - `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through
@@ -27,6 +34,7 @@ All notable changes to this project are documented in this file. The format foll
 ### Fixed
 - The proxy checks the query string again after the body, with the values the body contains. Before,
   a name in `?beta=` that only the body identified as a name went upstream.
+- The proxy closes the upstream answer when the client left before the first byte was sent.
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.
 - `--session-file` and `--out` on the same file are refused; the session id replaced the output. An

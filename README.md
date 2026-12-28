@@ -957,7 +957,10 @@ keeps working. Strategies (`PGW_PROXY_SESSION_STRATEGY`):
 
 A request session is purged from the vault before the request goes upstream. Its answer is restored
 from a copy of the mappings in memory, so a client without a key never sees another client's values.
-Its next turn gets new placeholders. Before 0.2.0 all such requests shared one key per process.
+If the vault is locked by another program, nothing is sent and the proxy retries the purge before the
+next check, once a minute and on shutdown. If these attempts fail too, the session stays in the
+vault until `pgw vault purge --older-than <days>`, which removes sessions with a key of that age too.
+The next turn of a client without a key gets new placeholders. Before 0.2.0 all such requests shared one key per process.
 
 The key must match `[A-Za-z0-9._-]{1,64}`; anything else is refused with HTTP 400
 (`privacy_gateway_session`) before anything is scanned or forwarded. This holds for every request,
@@ -1209,20 +1212,17 @@ number of waiting requests is not limited. The slots do not make detection paral
 timeout to the upstream is 10 s and starts after detection.
 
 The answers in between are slower, because the thread and the event loop share one interpreter and
-a single pattern search over a long text cannot be interrupted. One or two runs each on the development
-machine, with one synthetic text per request and `PGW_PROXY_RESCAN_BUDGET` raised to 900 (with the
-default of 10 s a large body can end in 503 instead):
+a single pattern search over a long text cannot be interrupted. Longest wait in three runs on the
+development machine, with one synthetic text of 800 KB per request and `PGW_PROXY_RESCAN_BUDGET`
+raised to 900 (with the default of 10 s a large body can end in 503 instead):
 
-| Request being checked | Check | Longest `/health` | Longest `/health` with a stream | Longest gap in that stream |
-|---|---|---|---|---|
-| 800 KB | 8 s | 0.12 s | 5.2 to 6.7 s | 0.9 s |
-| 4 MB | 38 s | 0.6 s | 35 s | 3.2 s |
+| While 800 KB are checked (8 s) | Longest `/health` | Longest gap in the stream |
+|---|---|---|
+| no answer streams | 0.12 s | |
+| one answer streams, 50 pieces per second | 0.14 s | 0.52 s |
 
-Before 0.2.4 `/health` and the stream stood still for the whole check. The stream in the table sent
-50 pieces per second. Every restored piece writes a line to the core audit log, and most of the
-wait comes from these writes: with that log off the longest `/health` was 0.2 s at 800 KB and 2.6 s
-at 4 MB. So a health check with a short timeout can still fail while a large request is checked and
-an answer streams.
+Before 0.2.4 `/health` and the stream stood still for the whole check. Larger texts cause longer
+waits. The audit lines of the event loop are written by a second thread whose queue has no limit.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.
