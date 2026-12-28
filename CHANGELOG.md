@@ -26,11 +26,12 @@ All notable changes to this project are documented in this file. The format foll
   0.2.2 requests with a session key could keep failing with HTTP 500 until one without a key
   succeeded or the proxy was restarted. The README describes what a long lock can still leave
   behind.
-- The README of 0.2.0 to 0.2.2 said that a leak or another error purges the session. A session with
-  a key is kept and loses only the new mappings of the text that failed. The behavior is the same in
-  all these versions and does not change.
+- The README of 0.2.0 to 0.2.2 said that a leak or another error purges the session. That holds only
+  for a session opened for one call. A session that is kept loses the new mappings of the text that
+  failed. The behavior is the same in these versions and does not change.
 - The README says which parts of the vault are not encrypted: session keys, tokens, data classes and
-  attributes such as the gender from a salutation. This is the same in all versions.
+  attributes such as the gender from a salutation. Only the original values are, as in earlier
+  versions.
 
 ### Changed
 - The Windows tests no longer need administrator rights or an English display language. They skip a
@@ -268,7 +269,7 @@ Initial release.
 - Core gateway: staged detection (structured, pattern, dictionary, context), entity
   correlation, reversible pseudonymization and a fail-closed leakage check; `pgw`
   CLI with `pseudonymize`, `restore`, `validate`, `classes` and `vault`.
-- Encrypted vault (AES-256-GCM, key file 0600) mapping tokens to values per session,
+- Vault with encrypted values (AES-256-GCM, key file 0600) mapping tokens to values per session,
   plus an append-only audit log that records class names, spans and counts only.
 - Configurable classes, patterns, validators, context words and dictionaries in
   `privacy_gateway/data/default_config.yaml`, overridable by user YAML.

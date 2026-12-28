@@ -8,7 +8,7 @@ no dates. What exists today is described in the [README](README.md) and in the
 
 Positioning: international by design, local by policy, privacy by default.
 
-The version numbers after 0.2.2 are planning targets, not commitments.
+The version numbers after 0.2.3 are planning targets, not commitments.
 
 | Version | Focus |
 |---|---|
