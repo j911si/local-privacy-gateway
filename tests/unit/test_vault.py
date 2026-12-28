@@ -10,6 +10,7 @@ from pathlib import Path
 
 import pytest
 
+from privacy_gateway import vault as vault_module
 from privacy_gateway.model import VaultError
 from privacy_gateway.vault import Vault, _restrict, load_or_create_key
 
@@ -407,3 +408,47 @@ def test_append_surface_forms_keeps_the_existing_order(vault: Vault) -> None:
     entry = vault.load(session_id)["<PERSON_001>"]
     assert entry.surface_forms == ["Müller", "MÜLLER", "Mueller"]
     assert entry.value == "Müller"
+
+
+def test_a_session_refused_by_a_lock_leaves_the_vault_usable(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(vault_module, "BUSY_TIMEOUT_MS", 50)
+    other = sqlite3.connect(tmp_path / "vault.db", isolation_level=None)
+    with Vault(tmp_path / "vault.db", tmp_path / "vault.key") as vault:
+        kept = vault.create_session("", "cfg")
+        other.execute("BEGIN IMMEDIATE")
+        with pytest.raises(sqlite3.OperationalError):
+            vault.create_session("", "cfg")
+        other.execute("ROLLBACK")
+        vault.get_or_create_session("key", "cfg")
+        vault.purge(kept)
+        assert len(vault.list_sessions()) == 1
+    other.close()
+
+
+@pytest.mark.parametrize("key", [None, "key"])
+def test_a_failed_commit_leaves_the_vault_usable(vault: Vault, key: str | None) -> None:
+    class FailingCommit:
+        def __init__(self, conn: sqlite3.Connection) -> None:
+            self.conn = conn
+
+        def __getattr__(self, name: str) -> object:
+            return getattr(self.conn, name)
+
+        def commit(self) -> None:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    def create() -> str:
+        if key is None:
+            return vault.create_session("", "cfg")
+        return vault.get_or_create_session(key, "cfg")
+
+    conn = vault._conn
+    vault._conn = FailingCommit(conn)
+    with pytest.raises(sqlite3.OperationalError):
+        create()
+    vault._conn = conn
+    assert not conn.in_transaction
+    assert vault.list_sessions() == []
+    vault.purge(create())

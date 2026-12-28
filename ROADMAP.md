@@ -8,7 +8,7 @@ no dates. What exists today is described in the [README](README.md) and in the
 
 Positioning: international by design, local by policy, privacy by default.
 
-The version numbers after 0.2.2 are planning targets, not commitments.
+The version numbers after 0.2.3 are planning targets, not commitments.
 
 | Version | Focus |
 |---|---|
@@ -22,8 +22,8 @@ The version numbers after 0.2.2 are planning targets, not commitments.
 
 ### 0.2.3: open points from 0.2.1
 
-What 0.2.1 contains is in the [changelog](CHANGELOG.md). In progress for 0.2.3, on a branch and not
-released:
+What each version contains is in the [changelog](CHANGELOG.md). 0.2.3 has these points, and fixes a
+name that could go out in the query string:
 
 - `pgw` keeps line endings (the README lists two exceptions), and text through pipes is UTF-8 on Windows as well.
 - Windows tests that run without administrator rights and in any display language.
