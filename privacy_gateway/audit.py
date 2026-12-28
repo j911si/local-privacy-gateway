@@ -17,10 +17,14 @@ from . import model
 from .locations import refuse_remote_location
 from .windows_acl import refuse_if_open
 
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
 DAILY_FILE = re.compile(r"^audit-(\d{4}-\d{2}-\d{2})\.jsonl$")
 RETENTION_DAYS = 180
 RECORD_VERSION = 2
-APPEND_FLAGS = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
 
 
 class AuditLog:
@@ -119,22 +123,35 @@ class AuditLog:
         parent = self._path.parent
         parent.mkdir(parents=True, exist_ok=True)
         os.chmod(parent, 0o700)
-        descriptor = os.open(self._path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
-            os.fchmod(descriptor, 0o600)
-        with self._lock, os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-            refuse_if_open(descriptor, self._path)
-            handle.write(_line_start(descriptor, self._path) + lines)
+        with self._lock:
+            _append_to(self._path, lines)
 
 
-def _line_start(descriptor: int, path: Path) -> str:
-    """A line break if a failed write left a piece of a line, so that it spoils only itself."""
-    info = os.fstat(descriptor)
-    if not stat.S_ISREG(info.st_mode) or not info.st_size:
-        return ""
-    with open(path, "rb") as handle:
-        handle.seek(-1, os.SEEK_END)
-        return "" if handle.read(1) == b"\n" else "\n"
+def _append_to(path: Path, lines: str, flags: int = 0) -> None:
+    """Append complete lines, on a new line if a failed write left a piece of one."""
+    flags |= os.O_CREAT | os.O_APPEND
+    # a pipe opened for reading too would swallow lines nobody reads
+    readable = path.is_file() or not path.exists()
+    try:
+        descriptor = os.open(path, flags | (os.O_RDWR if readable else os.O_WRONLY), 0o600)
+    except PermissionError:
+        if not readable:
+            raise
+        readable = False  # an own file that may only be written
+        descriptor = os.open(path, flags | os.O_WRONLY, 0o600)
+    if hasattr(os, "fchmod"):  # missing on Windows before Python 3.13
+        os.fchmod(descriptor, 0o600)
+    with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
+        refuse_if_open(descriptor, path)
+        if readable and stat.S_ISREG(os.fstat(descriptor).st_mode):
+            if fcntl is not None:
+                # held until the file is closed: no other process writes after the check
+                fcntl.flock(descriptor, fcntl.LOCK_EX)
+            if os.lseek(descriptor, 0, os.SEEK_END):
+                os.lseek(descriptor, -1, os.SEEK_END)
+                if os.read(descriptor, 1) != b"\n":
+                    lines = "\n" + lines
+        handle.write(lines)
 
 
 def error_code(exc: BaseException) -> str:
@@ -196,13 +213,8 @@ class RequestAuditLog:
             self._rotated_on = today
         path = self.directory / f"{self._prefix}-{today.isoformat()}.jsonl"
         record = {"v": RECORD_VERSION, "event": event, "ts": now.isoformat(), **fields}
-        descriptor = os.open(path, APPEND_FLAGS, 0o600)
-        if hasattr(os, "fchmod"):
-            os.fchmod(descriptor, 0o600)
-        with os.fdopen(descriptor, "a", encoding="utf-8") as handle:
-            refuse_if_open(descriptor, path)
-            line = json.dumps(record, ensure_ascii=False) + "\n"
-            handle.write(_line_start(descriptor, path) + line)
+        line = json.dumps(record, ensure_ascii=False) + "\n"
+        _append_to(path, line, getattr(os, "O_NOFOLLOW", 0))
         return path
 
 

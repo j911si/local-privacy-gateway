@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import stat
+import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -275,3 +276,41 @@ def test_a_line_after_an_unfinished_one_stays_readable(tmp_path: Path, daily: bo
     first, cut, *later = path.read_text(encoding="utf-8").splitlines()
     assert cut == '{"cut'
     assert len([json.loads(line) for line in (first, *later)]) == 3
+
+
+@pytest.mark.posix_only
+def test_a_line_waits_for_another_process_and_starts_after_its_unfinished_one(tmp_path: Path) -> None:
+    import fcntl
+
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path)
+    log.vault_purge(1)
+    with path.open("a", encoding="utf-8") as other:  # a lock of its own, as in another process
+        fcntl.flock(other, fcntl.LOCK_EX)
+        writer = threading.Thread(target=log.vault_purge, args=(2,))
+        writer.start()
+        writer.join(0.3)
+        assert writer.is_alive()
+        other.write('{"cut')
+    writer.join(5)
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["sessions"] == 2
+
+
+@pytest.mark.posix_only
+def test_a_log_that_may_only_be_written_still_gets_its_line(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    path.touch(0o200)
+    AuditLog(path).vault_purge(1)
+    assert len(_read(path)) == 1
+
+
+@pytest.mark.posix_only
+def test_a_pipe_as_the_log_waits_for_its_reader(tmp_path: Path) -> None:
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    writer = threading.Thread(target=AuditLog(path).vault_purge, args=(1,), daemon=True)
+    writer.start()
+    writer.join(0.3)
+    assert writer.is_alive()
+    assert json.loads(path.read_text(encoding="utf-8"))["sessions"] == 1
+    writer.join(5)
