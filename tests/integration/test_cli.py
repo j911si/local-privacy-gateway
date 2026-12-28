@@ -585,7 +585,7 @@ def test_an_output_that_does_not_fit_keeps_the_old_content(
 
 @pytest.mark.parametrize("failing", [1, 2])
 @pytest.mark.parametrize("existing", [False, True])
-def test_neither_output_is_replaced_when_the_disk_is_full(
+def test_a_full_disk_keeps_the_old_content_of_the_file_it_hits(
     gateway_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str], existing: bool, failing: int,
 ) -> None:  # fmt: skip
@@ -607,8 +607,10 @@ def test_neither_output_is_replaced_when_the_disk_is_full(
     files = ["--out", str(saved), "--session-file", str(session)]
     assert main(["pseudonymize", str(source), *files]) == 1
     assert "synthetic" in capsys.readouterr().err
-    left = [path.read_text(encoding="utf-8") for path in (saved, session) if path.exists()]
-    assert left == (["before", "old"] if existing else [])
+    left = [path.read_text(encoding="utf-8") if path.exists() else None for path in (saved, session)]
+    # the session id is written last, so its file cannot give away an id whose output failed
+    out = "IBAN <IBAN_001>" if failing == 2 else "before" if existing else None
+    assert left == [out, "old" if existing else None]
 
 
 @pytest.mark.parametrize("existing", [False, True])
@@ -653,8 +655,55 @@ def test_what_another_program_appends_meanwhile_survives_an_error(
 
     monkeypatch.setattr("privacy_gateway.cli._write_output", fails)
     assert main(["pseudonymize", str(source), "--session-file", str(session)]) == 1
-    left = session.read_text(encoding="utf-8")
-    assert left.startswith(old) and left.endswith("from another program")
+    assert session.read_text(encoding="utf-8") == old + "from another program"
+
+
+def test_the_session_file_holds_no_id_while_the_output_is_written(
+    gateway_env: dict[str, str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    for name, value in gateway_env.items():
+        monkeypatch.setenv(name, value)
+    source, session = tmp_path / "in.txt", tmp_path / "sid"
+    source.write_text(f"IBAN {IBAN}", encoding="utf-8")
+    session.touch()
+    seen = []
+    monkeypatch.setattr(cli, "_write_output", lambda *args: seen.append(session.read_bytes()))
+    assert main(["pseudonymize", str(source), "--session-file", str(session)]) == 0
+    assert seen == [b""]
+    assert len(session.read_bytes()) == 32
+
+
+def test_an_append_before_the_replacement_survives_its_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    saved = tmp_path / "saved.txt"
+    saved.write_text("old", encoding="utf-8")
+
+    def full(descriptor: int) -> None:
+        raise OSError(errno.ENOSPC, "synthetic")
+
+    monkeypatch.setattr("privacy_gateway.cli.os.fsync", full)
+    with pytest.raises(OSError, match="synthetic"), cli._open_private(saved) as handle:
+        with saved.open("a", encoding="utf-8") as other:
+            other.write("from another program")
+        cli._replace_content(handle, b"x" * 100)
+    assert saved.read_text(encoding="utf-8") == "oldfrom another program"
+
+
+@pytest.mark.posix_only
+def test_a_damaged_vault_writes_no_message_over_standard_output(
+    gateway_env: dict[str, str], tmp_path: Path
+) -> None:
+    run(gateway_env, "pseudonymize", stdin="kein Fund")
+    Path(gateway_env["PGW_VAULT_DB"]).write_bytes(b"damaged " * 200)
+    data = tmp_path / "data"
+    data.write_text("before" * 20, encoding="utf-8")
+    result = subprocess.run(
+        ["sh", "-c", 'exec "$0" -m privacy_gateway.cli vault list 1<>"$1" 2>&-', sys.executable, str(data)],
+        env={**os.environ, **gateway_env}, check=False,
+    )  # fmt: skip
+    assert result.returncode == 1
+    assert data.read_text(encoding="utf-8") == "before" * 20
 
 
 @pytest.mark.posix_only
