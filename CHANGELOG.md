@@ -30,9 +30,11 @@ All notable changes to this project are documented in this file. The format foll
   another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
   `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
   extended the original. If standard error goes into one of these files, `pgw` ends with a
-  non-zero exit code and no message. Standard output and standard error may still share another file.
-  With standard error in a file, messages arrive there when `pgw` ends. A shell redirection such as `> file` empties the file before `pgw` starts,
-  so `pgw` cannot protect it.
+  non-zero exit code and no message, also after a wrong option or command. If that shows only at the
+  end, the messages are dropped. Standard output and standard error may still share another file.
+  With standard error in a file, messages arrive there when `pgw` ends, or before it waits for the reader of a named pipe given as `--session-file`.
+  A shell redirection such as `> file` empties the file before `pgw` starts, so `pgw` cannot
+  protect it.
 
 ### Fixed
 - The proxy checks the query string again after the body, with the values the body contains. Before,
@@ -40,8 +42,10 @@ All notable changes to this project are documented in this file. The format foll
 - The proxy closes the upstream answer when the client left before the first byte was sent.
 - The error for an unknown vault session no longer contains the session id, which could reach the
   service log.
-- `--session-file` and `--out` on the same file are refused; the session id replaced the output. An
-  unusable `--session-file` is noticed before an existing `--out` file is replaced.
+- `--session-file` and `--out` on the same file are refused; the session id replaced the output. A
+  `--session-file` that cannot be opened is noticed before an existing `--out` file is replaced,
+  unless it is a named pipe. A pipe is opened after the output is written and gets nothing if
+  another file or pipe has taken its place.
 - With standard error closed (`2>&-`), the session id no longer goes to standard output.
 - A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
   with an error message instead of a traceback.
