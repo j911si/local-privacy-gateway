@@ -30,7 +30,7 @@ anonymization, and using it does not make a workflow compliant with GDPR or any 
 
 | | |
 |---|---|
-| Status | Alpha, version 0.2.3 |
+| Status | Alpha, version 0.2.4 |
 | Python | 3.12 or newer |
 | Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
 | Languages | Global formats everywhere; names, addresses and labels in German and English |
@@ -57,9 +57,9 @@ claude --model "sonnet[1m]"
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.3; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
+in 0.2.4; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
 
-| Principle | In 0.2.3 |
+| Principle | In 0.2.4 |
 |---|---|
 | International by Design | Every rule runs on every text; no detector depends on the language of the text. Global formats (IBAN, cards, e-mail, IP addresses, phone numbers with a country code, cloud keys, labelled secrets) work everywhere. Country-specific identifiers and the vocabulary for names, labels and addresses cover German and English only. Country and language packs are planned. |
 | Local by Policy | Detection, the vault and all logs stay on your machine. The core package has no network code, and a test enforces that. The proxy sends only the pseudonymized request to the upstream you configure. |
@@ -1499,7 +1499,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.3
+languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.4
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```
