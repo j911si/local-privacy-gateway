@@ -67,10 +67,6 @@ All notable changes to this project are documented in this file. The format foll
   output. Before, audit lines were appended to the input.
 
 ### Fixed
-- The proxy checks the query string again after the body, with the values the body contains. Before,
-  a name in `?beta=` that only the body identified as a name went upstream. The exact query
-  `beta=true` of Claude Code skips this second check.
-- A lock on the vault by another process no longer blocks it after the lock has ended.
 - If a session without a key cannot be created and its purge fails too, the proxy tries the purge
   again later and reports the first error.
 - The proxy closes the upstream answer when the client left before the first byte was sent.
@@ -92,18 +88,35 @@ All notable changes to this project are documented in this file. The format foll
 - A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
   with an error message instead of a traceback.
 
-## Unreleased (0.2.3)
+## 0.2.3 - 2026-12-28
 
 ### Fixed
+- **Security:** the proxy checks the query string again after it has processed the body. A name that
+  only the body made recognizable, such as `Schneider` after `Frau Schneider`, was replaced in the
+  body but forwarded in clear in a query like `?beta=Schneider`. The same happened after an earlier
+  request with that name if the session is chosen by `metadata.user_id` in the body. Such a request
+  now gets HTTP 400 and nothing is sent. 0.2.0 to 0.2.2 are affected. The query `beta=true` of
+  Claude Code was never affected and passes as before. The README lists what the check still misses.
 - `pgw pseudonymize` and `pgw restore` keep line endings. On Windows LF became CRLF, on Linux and
   macOS CRLF became LF, although the README promised a byte-identical round trip. All earlier
-  versions are affected; the proxy is not. Detection works on LF text, as it always did
-  for files and now also for piped text. Files that mix line endings
-  keep them too. Two cases still come back with LF, with a warning: a mixed file with a line break
-  inside a replaced value, and a CRLF or CR file with every line break inside a replaced value.
+  versions are affected; the proxy is not. Detection works on LF text, as it always did for files
+  and now also for piped text. Files that mix line endings keep them too. Two cases still come back
+  with LF, with a warning: a mixed file with a line break inside a replaced value, and a CRLF or CR
+  file with every line break inside a replaced value.
 - Text piped into or out of `pgw` is UTF-8 on every system, like files. On Windows it was read in
   the ANSI code page, which failed on some letters and turned others into different characters.
 - Links in the README work on PyPI.
+- A lock on the vault by another process no longer blocks it after the lock has ended. In 0.2.0 to
+  0.2.2 requests with a session key could keep failing with HTTP 500 until one without a key
+  succeeded or the proxy was restarted. The README describes what a long lock can still leave
+  behind.
+- The README of 0.2.0 to 0.2.2 said that a leak or another error purges the session. That holds only
+  for a session opened for one call. A session that is kept loses only new mappings of the text that
+  failed, and only if the cleanup works and no other call has confirmed them. The behavior is the
+  same in these versions and does not change.
+- The README says which parts of the vault are not encrypted: session keys, tokens, data classes and
+  attributes such as the gender from a salutation. Only the original values are, as in earlier
+  versions.
 
 ### Changed
 - The Windows tests no longer need administrator rights or an English display language. They skip a
@@ -341,7 +354,7 @@ Initial release.
 - Core gateway: staged detection (structured, pattern, dictionary, context), entity
   correlation, reversible pseudonymization and a fail-closed leakage check; `pgw`
   CLI with `pseudonymize`, `restore`, `validate`, `classes` and `vault`.
-- Encrypted vault (AES-256-GCM, key file 0600) mapping tokens to values per session,
+- Vault with encrypted values (AES-256-GCM, key file 0600) mapping tokens to values per session,
   plus an append-only audit log that records class names, spans and counts only.
 - Configurable classes, patterns, validators, context words and dictionaries in
   `privacy_gateway/data/default_config.yaml`, overridable by user YAML.

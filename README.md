@@ -16,8 +16,9 @@ between Claude Code (or any Anthropic SDK client) and `api.anthropic.com`.
 
 - **Local.** Detection uses fixed rules, without a model or a cloud service. The core package has no
   network code, and a test enforces that.
-- **Reversible where you need it.** The mapping is stored in a local vault, encrypted with
-  AES-256-GCM. Passwords, keys and PINs are redacted for good and never stored.
+- **Reversible where you need it.** The mapping is stored in a local vault, with the original values
+  encrypted with AES-256-GCM. Passwords, keys and PINs the rules find are redacted for good and not
+  stored, unless you change their policy.
 - **Fail closed.** The outgoing text is scanned a second time. If a known value is left in the part
   the gateway changed, nothing is sent.
 - **Traceable.** Each proxy request leaves a log line with classes and counts, never values.
@@ -29,7 +30,7 @@ anonymization, and using it does not make a workflow compliant with GDPR or any 
 
 | | |
 |---|---|
-| Status | Alpha, version 0.2.2 |
+| Status | Alpha, version 0.2.3 |
 | Python | 3.12 or newer |
 | Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
 | Languages | Global formats everywhere; names, addresses and labels in German and English |
@@ -56,9 +57,9 @@ claude --model "sonnet[1m]"
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.2; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
+in 0.2.3; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
 
-| Principle | In 0.2.2 |
+| Principle | In 0.2.3 |
 |---|---|
 | International by Design | Every rule runs on every text; no detector depends on the language of the text. Global formats (IBAN, cards, e-mail, IP addresses, phone numbers with a country code, cloud keys, labelled secrets) work everywhere. Country-specific identifiers and the vocabulary for names, labels and addresses cover German and English only. Country and language packs are planned. |
 | Local by Policy | Detection, the vault and all logs stay on your machine. The core package has no network code, and a test enforces that. The proxy sends only the pseudonymized request to the upstream you configure. |
@@ -151,6 +152,13 @@ group or others is rejected with `VaultError`. The associated data of each ciphe
 just rows: the connection runs with `PRAGMA secure_delete=ON` and every purge is followed by
 `VACUUM`.
 
+Only the original values and their spellings are encrypted. Readable without the key are the session
+id, its creation time and session key, the tokens with their data classes, and attributes such as
+the gender taken from `Frau` or the scope of an IP address. So `vault.db` alone shows that a
+conversation contained a woman's name and an IBAN, but not which. Technical fields are readable too:
+a hash of the configuration, the number of spellings, nonces, owner ids and revision counters. Do
+not use a name or a customer number as a session key.
+
 ### Sessions
 
 Every `pseudonymize()` call creates a fresh session (counters restart at `001`), so two documents
@@ -169,11 +177,22 @@ already has a token keeps it, new values continue the counter.
 ### Fail closed
 
 Before any output is returned, the pseudonymized text is re-scanned with the full pipeline and
-searched for every value stored in the session: exact, case-insensitive, whitespace-collapsed
-and, for values with at least six digits, digits-only. Every `<…_NNN>` token in the output must
-exist in the session mapping. Any hit raises `LeakageError`, the session is purged and **no text
-is returned**. Any other exception in any stage aborts the same way. The proxy translates this
-into HTTP 422 and sends nothing upstream.
+searched for every value stored in the session: exact, case-insensitive, whitespace-collapsed and,
+for values with at least six digits, digits-only. Every `<…_NNN>` token in the output must exist in
+the session mapping. Any hit raises `LeakageError` and **no text is returned**. Any other exception
+in any stage aborts the same way. The proxy then sends nothing upstream and answers with HTTP 422
+for a `LeakageError`, usually with HTTP 500 for other exceptions.
+
+What stays in the vault afterwards depends on the call. `gateway.pseudonymize()` and `pgw` without
+`--session-key` open a session for this one call and delete it if the processing fails. In a session
+from `gateway.session()`, with `--session-key` or in a proxy request with a session key, only the
+new mappings of the text that failed are removed, so earlier answers can still be restored. A
+mapping that another call has confirmed meanwhile stays. If the vault cannot be written, this
+cleanup fails too. If only the audit line after a successful processing cannot be written,
+everything stays. With a session key the proxy handles each text of a request separately. If it
+refuses a request, new mappings from the other texts stay, and so do those of a request it blocks
+after the replacement. To delete a session, use `pgw vault purge --session <id>`; `pgw vault list`
+shows the ids.
 
 ### Example
 
@@ -347,9 +366,9 @@ literal paths, not `XDG_*`-derived, but they follow the XDG layout:
 | Proxy request log (one file per UTC day, kept 180 days) | `~/.local/state/privacy-gateway/audit/` | `PGW_AUDIT_LOG_DIR` |
 | User configuration | `~/.config/privacy-gateway/config.yaml` | `--config` / `PGW_CONFIG` add another layer |
 
-Both parent directories are created with mode `0700`. The key file is created on first use; back
-it up together with the database, because without the key the vault cannot be decrypted and every
-stored token is lost.
+Both parent directories are created with mode `0700`. The key file is created on first use; back it
+up together with the database, because without the key the original values cannot be recovered from
+their tokens.
 
 ### Where private files may be
 
@@ -412,7 +431,7 @@ What protects the key differs from macOS and Linux:
 
 | Variable | Default | Effect |
 |---|---|---|
-| `PGW_VAULT_DB` | `~/.local/share/privacy-gateway/vault.db` | Path of the encrypted SQLite vault. |
+| `PGW_VAULT_DB` | `~/.local/share/privacy-gateway/vault.db` | Path of the SQLite vault with the encrypted values. |
 | `PGW_VAULT_KEY_FILE` | `~/.config/privacy-gateway/vault.key` | Path of the 32-byte AES key file. |
 | `PGW_AUDIT_LOG` | `~/.local/share/privacy-gateway/audit.jsonl` | Path of the JSONL audit log. Set `audit.path: null` in YAML to disable auditing. |
 | `PGW_AUDIT_LOG_DIR` | `~/.local/state/privacy-gateway/audit/` | Directory of the proxy's daily `proxy_request` v2 log, see [Request log](#request-log-v2). |
@@ -660,16 +679,19 @@ All of them derive from `PrivacyGatewayError`, so one `except PrivacyGatewayErro
 everything.
 
 - **`LeakageError`**: the pseudonymized text still contained something sensitive. `pseudonymize()`
-  returns nothing, the session is purged. `exc.leaks` is a list of `Leak(kind, data_class, start,
-  end)`: class names and positions, never values.
+  returns nothing. `gateway.pseudonymize()` deletes its session; `session.pseudonymize()` removes
+  only the new mappings of this text (details under [Fail closed](#fail-closed)). `exc.leaks` is a
+  list of `Leak(kind, data_class, start, end)`: class names and positions, never values.
 - **`RestoreError`**: a token could not be restored in `strict` mode, or the mode name is unknown.
 - **`VaultError`**: the vault or its key cannot be read or written: wrong key, key file with
   group/world permissions, wrong key length, decryption failure.
 - **`ConfigError`**: invalid configuration: unknown key, unknown class category or policy, wrong
   type, `min_confidence` outside `0..1`, dictionary for a class that does not exist.
 
-Any other exception inside `pseudonymize()` also aborts without producing output, after purging the
-session and writing an `error` audit event.
+Any other exception while the text is processed also aborts without producing output and, if the
+audit log is on and the cleanup worked, writes an `error` audit event. The session is treated as
+after a `LeakageError`. If the audit line itself cannot be written, `pseudonymize()` fails as well;
+after successful processing the mappings then stay.
 
 ---
 
@@ -1173,7 +1195,7 @@ Limits of this setup:
 | Code | `error.type` | When |
 |---|---|---|
 | 400 | `privacy_gateway_session` | The session key does not match `[A-Za-z0-9._-]{1,64}`. |
-| 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list, or the rules found something in a path segment. Nothing is sent upstream. |
+| 400 | `invalid_request_error` | The body of a `POST /v1/messages` is not a JSON object of the expected form, the query string has a parameter outside the allowed list or carries a value found by the rules or known from the conversation, or the rules found something in a path segment. Nothing is sent upstream. |
 | 400 | `privacy_gateway_rejected` | The path is not in normal form: dot segments, `//` or percent-encoded characters. Nothing is sent upstream. |
 | 401 | `privacy_gateway_unauthorized` | `PGW_PROXY_AUTH_TOKEN` is set and `x-pgw-auth` is missing or wrong. Nothing is sent upstream, the body is not read. |
 | 403 | `privacy_gateway_forbidden` | `Host` header is not loopback while bound to loopback. Nothing is sent upstream, the body is not read. |
@@ -1477,7 +1499,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect in 0.2.2
+languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.3
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```
@@ -1532,15 +1554,15 @@ purpose, because a silently ignored class definition would mean silently disable
 ### What this protects against
 
 Sending clear-text personal data, credentials and internal identifiers to an external LLM provider.
-The provider sees `<PERSON_FEMALE_001>` and `<IBAN_001>`; the mapping stays on your machine in an
-encrypted vault; secrets classified as `SECRET` are redacted irreversibly and are not stored at
-all.
+The provider sees `<PERSON_FEMALE_001>` and `<IBAN_001>`; the mapping stays on your machine in a
+vault with encrypted values; secrets classified as `SECRET` are redacted irreversibly and are not
+stored at all.
 
 Supporting properties:
 
 - **Fail closed.** Any exception in any stage aborts `pseudonymize()` without producing output. The
   pseudonymized text is re-scanned and searched for every stored value; any hit raises
-  `LeakageError` and purges the session.
+  `LeakageError`. What then stays in the vault is described under [Fail closed](#fail-closed).
 - **Never logged.** Findings, detection reports, audit events and exception messages carry class
   names, spans and counts, never values. The audit log records classes, offsets, lengths and
   counts, not content. Audit records use random ids for correlation, never the session key or the
@@ -1552,10 +1574,10 @@ Supporting properties:
 
 ### What this does not protect against
 
-- **A local attacker with access to both the key file and the database.** The vault is encrypted at
-  rest against someone who copies `vault.db` alone. Someone who can read your home directory as
-  your user reads both files and decrypts everything. There is no passphrase, no key rotation, no
-  multi-user separation.
+- **A local attacker with access to both the key file and the database.** The values in the vault
+  are encrypted at rest against someone who copies `vault.db` alone; what else that file shows is
+  under [Vault](#vault). Someone who can read your home directory as your user reads both files and
+  decrypts everything. There is no passphrase, no key rotation, no multi-user separation.
 - **Prompt injection, in part.** A model instructed by text inside a file it read can put
   `<IBAN_001>` into a tool call. By default the proxy does not restore it there, so the tool gets
   the placeholder. A rule you add re-opens that path for its tool, argument and classes, and a
@@ -1689,6 +1711,17 @@ Supporting properties:
 - **Spellings are separate placeholders.** `Anna`, `ANNA` and the `anna` in `/Users/anna/` each
   restore exactly, but the model sees three different tokens and cannot tell that they name the
   same person.
+- **A locked vault can keep a request session.** If another process locks the vault for more than 10
+  seconds, requests that write to it can fail with HTTP 500. The session of a request without a key
+  stays in the vault if the lock also stops its deletion and the later attempts of the proxy to
+  delete it: its values encrypted, its tokens, data classes and attributes [readable](#vault). `pgw
+  vault list` shows it and `pgw vault purge --session <id>` removes it.
+- **Names recognized too late.** A request is checked against what its session knows at that moment.
+  `Schneider` without any context goes out in clear, in the text and in the query, if `Frau
+  Schneider` comes only in a later request, or in a parallel one that has not taught the session the
+  name yet. Handling the requests of a conversation one after the other cannot prevent this when the
+  bare name comes first. Put names you know in advance into a
+  [dictionary](#a-complete-annotated-example).
 - **Learned names in a request path.** The path scan runs the rules, not the values a conversation
   has learned. A name that only a context rule found earlier is not recognized in a path.
 - **Token-shaped text in your own input.** Text that already contains something like `<IBAN_001>`
