@@ -1,8 +1,8 @@
 # Coverage register
 
 What the default rules of version 0.2.5 detect, sorted by how much evidence there is. The
-configuration defines 141 entity classes. Most of them are names for things a rule, a label or
-your own dictionary can mark; they are not 141 data types the gateway finds reliably.
+configuration defines 148 entity classes. Most of them are names for things a rule, a label or
+your own dictionary can mark; they are not 148 data types the gateway finds reliably.
 
 This register is written by hand from the rule set and from a probe with synthetic
 example values (2026-11-27). Generating it from recognizer metadata and test results is planned,
@@ -55,6 +55,10 @@ Expect misses and some false positives.
 | Person names | German and English | with a salutation (`Herr`, `Frau`, `Mr`, `Ms`), behind a person label with a known first name, or as a full name from the bundled lists |
 | Health information | German and English term list | 178 terms |
 | Organization names | capitalized words in front of a legal form | German, English and a few other forms (`GmbH`, `AG`, `Ltd`, `Inc.`, `S.A.`, `B.V.`, `Oy`, `AB`) |
+| Court file number (`Aktenzeichen`) | Germany | register code from a fixed list (`IX ZR 123/24`, `102 Js 12345/25`, `62 VI 1234/24`; ordinary-court codes per the Aktenordnung, word-like codes such as `EU` left out) or behind a Roman senate number; single-letter codes (`12 O 3456/25`) only after a court word or `Az.`; any value behind `Az.`, `Aktenzeichen`, `Unser Zeichen`. Published federal decisions are replaced too unless `FEDERAL_CASE_NUMBER` is enabled |
+| Tax number (`Steuernummer`) | Germany | state formats with slashes (2/3/5, 3/3/5, 3/4/4 digits); the 13-digit ELSTER format, the formats with spaces (Hessen, Bremen), Baden-Württemberg's `FFBBB/UUUUP` and Bavarian numbers without the office number only behind `Steuernummer`/`StNr.`; no check digit |
+| Commercial register number | Germany | `HRA`, `HRB`, `GnR`, `GsR`; `PR` and `VR` only after a register or court word |
+| Land register sheet, parcel, cadastral district | Germany | `Blatt` only with a land register word nearby; `Flurstück`/`Flst.`/`Fl.Nr.` and `Gemarkung` as labels; sheet and parcel are replaced together with their label, so a short number does not spread to other numbers |
 
 ## 3. Context-only detection
 

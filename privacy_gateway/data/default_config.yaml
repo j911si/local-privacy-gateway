@@ -210,6 +210,49 @@ classes:
     patterns: ['\b[A-HJ-NPR-Z0-9]{17}\b']
     validator: vin
     context_words: ['vin', 'fahrgestell']
+  CASE_NUMBER:
+    category: IDENTIFIER
+    policy: tokenize
+    patterns:
+      - '\b(?:[IVX]{1,5} ?[A-Z][A-Za-z]{0,3}|\d{1,4} ?(?:ZR|ZB|ZA|KZR|KVR|KVZ|EnVR|EnZR|AnwZ|NotZ|StR|ARs|BGs|BvR|BvL|BvE|BvF|BvQ|BvB|BvC|BvG|BvH|BvK|BvM|BvN|BvO|BvP|AZR|ABR|AZB|ABN|AZN|KR|KA|AS|AL|SO|KN|EG|BH|Js|UJs|Ds|Ls|KLs|Ns|Ss|Ws|Qs|Cs|Gs|Ks|OWi|StVK|BRs|AR|OH|UF|WF|Ca|BV|Sa|Ta|TaBV|Ga|IN|IK|IE|CN|PB|WB|WD|XVII|XIV|III|II|IV|VI|XI|Lw|UH|Zs|Kap|Kart|Verg|Bs|Hs|Ps|Vs|OJs|VRs|VRJs|OWJs|GWs|GVAs|StL|StO|StV|StEs|SsBs|SsRs|ORs|ORbs|OGs|OAus|Ausl|NBs|LGs|RHs|SRs|SSR|SBR|Sch|SchH|UFH|UKl|VKl|VAs|VAk|VAus|VSV|OVSV|ONSV|WiL|WiO|WiV|HEs|Fis|BerL|ARG|AGH|RAST)) ?\d{1,6}/\d{2}(?:\d{2})?\b'
+      - '\b(?:LG|AG|OLG|KG|BGH|BFH|BAG|BSG|BVerwG|BVerfG|BPatG|FG|VG|OVG|VGH|SG|LSG|ArbG|LAG|StA|GStA|(?i:gericht|landgericht|amtsgericht|oberlandesgericht|finanzgericht|verwaltungsgericht|sozialgericht|arbeitsgericht|staatsanwaltschaft|kammer|senat|aktenzeichen|geschäftszeichen|zeichen|az|gz))\b[^\n;]{0,40}?\b(\d{1,4} ?[A-Z] ?\d{1,6}/\d{2}(?:\d{2})?)\b'
+      - '(?i:\baz\b\.?|aktenzeichen|\bgz\b\.?|geschäftszeichen|unser zeichen|ihr zeichen)\s*+:?\s*+(?=[^\s,;()<>]*\d)([A-Za-z0-9](?:[^\s,;()<>]*[A-Za-z0-9])?)'
+  FEDERAL_CASE_NUMBER:
+    category: IDENTIFIER
+    policy: ignore
+    priority: 201
+    enabled: false
+    patterns: ['\b(?:BFH|BGH|BVerfG|BVerwG|BAG|BSG|BPatG)\b[^\n;]{0,60}?\b((?:B ?)?(?:[IVX]{1,5}|\d{1,4}) ?[A-Z][A-Za-z]{0,3} ?\d{1,6}/\d{2}(?:\d{2})?(?: R\b)?)']
+  TAX_NUMBER:
+    category: IDENTIFIER
+    policy: tokenize
+    patterns:
+      - '\b(?:\d{2,3}/\d{3}/\d{5}|\d{3}/\d{4}/\d{4})\b'
+      - '(?i:steuer-?n(?:umme)?r\.?|\bst\.?-?nr\b\.?)\s*+:?\s*+(\d{13}|\d{2,3} \d{3} \d{5}|\d{5}/\d{5}|\d{3}/\d{5})\b'
+  COMMERCIAL_REGISTER_ID:
+    category: IDENTIFIER
+    policy: tokenize
+    patterns:
+      - '\b(?:HR[AB]|GnR|GsR) ?\d{1,6}(?: B\b)?'
+      - '(?i:partnerschaftsregister|vereinsregister|registergericht|amtsgericht)[^\n]{0,40}?\b((?:PR|VR) ?\d{1,6})\b'
+  LAND_REGISTER_ID:
+    category: IDENTIFIER
+    policy: tokenize
+    patterns:
+      - '\b(?i:blatt)\s*+(?:(?i:nr)\.?\s*+)?\d{1,6}[a-z]?\b'
+      - '(?P<value>\b(?P<label>(?i:grundbuchblatt))\s*+(?:(?i:nr)\.?\s*+)?\d{1,6}[a-z]?)\b'
+    context_words: ['grundbuch', 'grundbuchblatt', 'band', 'gemarkung']
+    context_required: true
+  PARCEL_ID:
+    category: IDENTIFIER
+    policy: tokenize
+    patterns: ['\b(?i:flurst(?:ücks?|ücke|ücken)\b|flst\b\.?|fl\.? ?-?nr\b\.?)\s*+(?:(?i:nr)\.?\s*+)?\d{1,5}(?:/\d{1,4})?\b']
+  LAND_REGISTER_DISTRICT:
+    category: LOCATION
+    policy: tokenize
+    patterns:
+      - '(?i:gemarkung)\s++([A-ZÄÖÜ][\wäöüß-]+(?: [A-ZÄÖÜ][\wäöüß-]+)?)'
+      - '(?i:grundbuch)(?:es)?\s++(?:des\s++Amtsgerichts\s++[A-ZÄÖÜ][\wäöüß-]+\s++)?von\s++([A-ZÄÖÜ][\wäöüß-]+)'
   GENERIC_ID:
     category: IDENTIFIER
     policy: tokenize

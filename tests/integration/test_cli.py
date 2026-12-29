@@ -17,7 +17,7 @@ from privacy_gateway import cli
 from privacy_gateway.cli import _write_private, main
 from privacy_gateway.model import PrivacyGatewayError
 
-CLASS_COUNT = 141
+CLASS_COUNT = 148
 FIXTURE = "customer_letter_de"
 IBAN = "DE89370400440532013000"
 GLUED_LOGIN = "Sehr geehrter Herr Wendland, Ihr Login lautet Wendland2024."
