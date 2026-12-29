@@ -4,6 +4,15 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.5 - 2026-12-29
+
+### Fixed
+- The proxy refused every request of current Claude Code with 422 (`SESSION_ID`, in some cases also
+  `EMAIL`); nothing went out. Claude Code (seen with 2.1.355) now adds `"cc_entrypoint"` to
+  `metadata.user_id`, and the proxy took the session id in this unknown form for a finding. It now
+  accepts this one key at the end, with a name from the list of entry points it already uses for the
+  billing line. Any other key or name is checked as before. Affected: 0.2.0 to 0.2.4.
+
 ## 0.2.4 - 2026-12-29
 
 ### Changed

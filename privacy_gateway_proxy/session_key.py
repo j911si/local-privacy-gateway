@@ -7,13 +7,15 @@ import re
 from collections.abc import Mapping
 
 from privacy_gateway_proxy.settings import ProxySettings
+from privacy_gateway_proxy.transform import BILLING_ENTRYPOINTS
 
 SESSION_PATTERN = re.compile(r"session_([0-9a-f-]{36})")
 _UUID = r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}"
+_ENTRYPOINT = "|".join(re.escape(name) for name in BILLING_ENTRYPOINTS)
 CLAUDE_CODE_USER_IDS = (
     re.compile(
         rf'\{{"device_id":"[0-9a-f]{{64}}","account_uuid":"(?:{_UUID})?",'
-        rf'"session_id":"{_UUID}"\}}'
+        rf'"session_id":"{_UUID}"(?:,"cc_entrypoint":"(?:{_ENTRYPOINT})")?\}}'
     ),
     re.compile(rf"user_[0-9a-f]{{64}}_account_(?:{_UUID})?_session_{_UUID}"),
 )

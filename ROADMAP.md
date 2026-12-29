@@ -8,7 +8,7 @@ no dates. What exists today is described in the [README](README.md) and in the
 
 Positioning: international by design, local by policy, privacy by default.
 
-The version numbers after 0.2.4 are planning targets, not commitments.
+The version numbers after 0.2.5 are planning targets, not commitments.
 
 | Version | Focus |
 |---|---|
@@ -17,6 +17,7 @@ The version numbers after 0.2.4 are planning targets, not commitments.
 | 0.2.2 | Packaging fix, same code as 0.2.1 |
 | 0.2.3 | Line endings, Windows tests, release process, open points from 0.2.1 (see below) |
 | 0.2.4 | `pgw` keeps its input file, checks in a worker thread, audit lines before the answer |
+| 0.2.5 | Works with the metadata of current Claude Code |
 | 0.3.0 | International detection and country packs |
 | 0.9.0 | Release candidate |
 | 1.0.0 | Stable, production-ready gateway |
@@ -31,7 +32,7 @@ name that could go out in the query string:
 - Release process: packages built apart from the tests, their content compared with the tagged
   commit, and an automatic installation from PyPI on Linux, macOS and Windows after each release.
 
-Not part of 0.2.4 either. Each of these is decided on its own, without a version:
+Not part of 0.2.5 either. Each of these is decided on its own, without a version:
 
 - PDF and image blocks: converting text-layer PDFs to text before pseudonymization, opt-in and fail
   closed (design discussion in issue #6). Today images and PDFs pass unchanged and unscanned.
