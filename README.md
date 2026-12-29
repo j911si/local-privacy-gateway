@@ -30,7 +30,7 @@ anonymization, and using it does not make a workflow compliant with GDPR or any 
 
 | | |
 |---|---|
-| Status | Alpha, version 0.2.4 |
+| Status | Alpha, version 0.2.5 |
 | Python | 3.12 or newer |
 | Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
 | Languages | Global formats everywhere; names, addresses and labels in German and English |
@@ -57,9 +57,9 @@ claude --model "sonnet[1m]"
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.4; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
+in 0.2.5; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
 
-| Principle | In 0.2.4 |
+| Principle | In 0.2.5 |
 |---|---|
 | International by Design | Every rule runs on every text; no detector depends on the language of the text. Global formats (IBAN, cards, e-mail, IP addresses, phone numbers with a country code, cloud keys, labelled secrets) work everywhere. Country-specific identifiers and the vocabulary for names, labels and addresses cover German and English only. Country and language packs are planned. |
 | Local by Policy | Detection, the vault and all logs stay on your machine. The core package has no network code, and a test enforces that. The proxy sends only the pseudonymized request to the upstream you configure. |
@@ -1031,7 +1031,8 @@ prompt cannot be changed (see below). Disable it with `PGW_PROXY_PLACEHOLDER_NOT
 A client logged in with OAuth (a Claude Pro/Max subscription instead of an API key) works with the
 default `PGW_PROXY_TRANSFORM_SYSTEM=1`, so the system prompt is pseudonymized like the messages.
 Tested on 2026-11-27 with Claude Code 2.1.332 and a subscription login, in `claude -p` and in an
-interactive session with tool calls, against an isolated proxy.
+interactive session with tool calls, against an isolated proxy. Claude Code 2.1.355 was tested on
+2026-12-29 in interactive sessions with a made-up API key against a local stand-in for the API.
 
 Claude Code sends a billing line as the first system block
 (`x-anthropic-billing-header: cc_version=...; cc_entrypoint=...;`). The proxy forwards exactly this
@@ -1101,7 +1102,8 @@ Two exact client values never block, and only in exactly this form:
 - `metadata.user_id` as Claude Code sends it, either
   `{"device_id":"<64 lowercase hex>","account_uuid":"<uuid or empty>","session_id":"<uuid>"}`
   (these three keys in this order, no spaces) or `user_<64 hex>_account_<uuid or empty>_session_<uuid>`
-  (lowercase UUIDs). Any other key, character or text makes it an ordinary field. Other
+  (lowercase UUIDs). The JSON form may end with a fourth key, `"cc_entrypoint":"<name>"`, if the name
+  is in the proxy's fixed list of Claude Code entry points, for example `cli`. Any other key, character or text makes it an ordinary field. Other
   `metadata` fields are always checked.
 - The billing line in the first system block when the system prompt is untransformed: a block
   `{"type": "text", "text": …}` without further keys whose text is exactly
@@ -1499,7 +1501,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.4
+languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.5
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```

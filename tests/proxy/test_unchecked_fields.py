@@ -316,6 +316,8 @@ def test_the_synthetic_session_id_really_is_a_credit_card_finding(gateway: Gatew
     [
         JSON_USER_ID,
         JSON_USER_ID.replace(ACCOUNT, ""),
+        JSON_USER_ID[:-1] + ',"cc_entrypoint":"cli"}',
+        JSON_USER_ID[:-1] + ',"cc_entrypoint":"sdk-cli"}',
         LEGACY_USER_ID,
         LEGACY_USER_ID.replace(ACCOUNT, ""),
     ],
@@ -337,6 +339,9 @@ async def test_the_exact_claude_code_user_id_formats_pass(
         f"user_a_account_b_session_{CREDIT_CARD_LIKE}",
         JSON_USER_ID.replace(DEVICE, MAIL),
         JSON_USER_ID[:-1] + f',"note":"{MAIL}"}}',
+        JSON_USER_ID[:-1] + f',"cc_entrypoint":"{MAIL}"}}',
+        JSON_USER_ID[:-1] + ',"cc_entrypoint":"erika-muster"}',
+        JSON_USER_ID[:-1] + f',"cc_entrypoint":"cli","note":"{MAIL}"}}',
         JSON_USER_ID[:-1] + f',"device_id":"{IBAN}"}}',
         JSON_USER_ID.replace('","account_uuid"', ' ","account_uuid"'),
         JSON_USER_ID.replace(DEVICE, DEVICE.upper()),
