@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from privacy_gateway.model import ConfigError
-from privacy_gateway_proxy import cli, launchd
+from privacy_gateway_proxy import cli, launchd, server
 from privacy_gateway_proxy.settings import ProxySettings
 
 LABEL = "com.example.privacy-gateway-test"
@@ -34,6 +34,8 @@ def test_render_plist_structure(tmp_path: Path) -> None:
     assert parsed["ProgramArguments"] == ARGS
     assert parsed["RunAtLoad"] is True
     assert parsed["KeepAlive"] is True
+    # longer than uvicorn waits for requests plus what the proxy waits for its audit lines
+    assert parsed["ExitTimeOut"] > cli.GRACE_S + server.STOP_WAIT_S
     assert parsed["StandardOutPath"] == str(tmp_path / "logs" / f"{LABEL}.out.log")
     assert parsed["StandardErrorPath"] == str(tmp_path / "logs" / f"{LABEL}.err.log")
     assert parsed["EnvironmentVariables"] == ENV

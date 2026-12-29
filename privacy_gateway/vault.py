@@ -304,7 +304,7 @@ class Vault:
         try:
             with self._write_transaction():
                 if not self._session_exists(session_id):
-                    raise VaultError(f"unknown session: {session_id}")
+                    raise VaultError("unknown session")
                 if self._conflicts(session_id, token, value):
                     raise VaultError(f"token already assigned: {token}")
                 before = self.revision(session_id)
@@ -332,7 +332,7 @@ class Vault:
         try:
             with self._write_transaction():
                 if not self._session_exists(session_id):
-                    raise VaultError(f"unknown session: {session_id}")
+                    raise VaultError("unknown session")
                 before = self.revision(session_id)
                 changed = False
                 for token, entry in entries.items():
@@ -404,7 +404,7 @@ class Vault:
     def load(self, session_id: str) -> dict[str, VaultEntry]:
         """Return all decrypted mappings of a session."""
         if not self._session_exists(session_id):
-            raise VaultError(f"unknown session: {session_id}")
+            raise VaultError("unknown session")
         forms: dict[str, list[str]] = {}
         rows = self._conn.execute(
             "SELECT token, ordinal, nonce, ciphertext FROM surface_forms "
@@ -421,11 +421,15 @@ class Vault:
             (session_id,),
         ).fetchall()
         for token, data_class, nonce, ciphertext, attributes_json in mappings:
+            try:
+                attributes = json.loads(attributes_json)
+            except (TypeError, ValueError, RecursionError):
+                raise VaultError("stored attributes are damaged") from None
             entries[token] = VaultEntry(
                 value=self._decrypt(nonce, ciphertext, f"{session_id}|{token}"),
                 data_class=data_class,
                 surface_forms=forms.get(token, []),
-                attributes=json.loads(attributes_json),
+                attributes=attributes,
             )
         return entries
 
@@ -549,6 +553,6 @@ class Vault:
     def _decrypt(self, nonce: bytes, ciphertext: bytes, aad: str) -> str:
         try:
             plaintext = self._aesgcm.decrypt(nonce, ciphertext, aad.encode("utf-8"))
-        except InvalidTag as exc:
+            return plaintext.decode("utf-8")
+        except (InvalidTag, TypeError, ValueError) as exc:
             raise VaultError("decryption failed") from exc
-        return plaintext.decode("utf-8")

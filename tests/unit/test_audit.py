@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import stat
+import threading
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
@@ -260,3 +262,123 @@ def test_rotate_returns_what_it_removed(tmp_path: Path) -> None:
     old = _daily(tmp_path, "2026-01-01")
     _daily(tmp_path, "2026-11-01")
     assert rotate(tmp_path, date(2026, 11, 9)) == [old]
+
+
+@pytest.mark.parametrize("daily", [False, True])
+def test_a_line_after_an_unfinished_one_stays_readable(tmp_path: Path, daily: bool) -> None:
+    log = RequestAuditLog(tmp_path) if daily else AuditLog(tmp_path / "audit.jsonl")
+    write = (lambda: log.write("x", {"n": 1})) if daily else (lambda: log.vault_purge(1))
+    write()
+    (path,) = tmp_path.iterdir()
+    with path.open("a", encoding="utf-8") as handle:
+        handle.write('{"cut')  # a full disk ended this write
+    write()
+    write()
+    first, cut, *later = path.read_text(encoding="utf-8").splitlines()
+    assert cut == '{"cut'
+    assert len([json.loads(line) for line in (first, *later)]) == 3
+
+
+@pytest.mark.posix_only
+def test_a_line_waits_for_another_process_and_starts_after_its_unfinished_one(tmp_path: Path) -> None:
+    import fcntl
+
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path)
+    log.vault_purge(1)
+    with path.open("a", encoding="utf-8") as other:  # a lock of its own, as in another process
+        fcntl.flock(other, fcntl.LOCK_EX)
+        writer = threading.Thread(target=log.vault_purge, args=(2,))
+        writer.start()
+        writer.join(0.3)
+        assert writer.is_alive()
+        other.write('{"cut')
+    writer.join(5)
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["sessions"] == 2
+
+
+@pytest.mark.posix_only
+def test_a_log_that_may_only_be_written_still_gets_its_line(tmp_path: Path) -> None:
+    path = tmp_path / "audit.jsonl"
+    path.write_text('{"cut', encoding="utf-8")
+    path.chmod(0o200)
+    AuditLog(path).vault_purge(1)
+    assert json.loads(path.read_text(encoding="utf-8").splitlines()[-1])["sessions"] == 1
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("other", ["missing", "file", "pipe"])
+def test_the_end_is_read_from_the_open_log_whatever_has_its_name(tmp_path: Path, other: str) -> None:
+    log, path = tmp_path / "log", tmp_path / "audit.jsonl"
+    log.write_text("x\n", encoding="utf-8")
+    if other == "file":
+        path.write_text("cut", encoding="utf-8")
+    elif other == "pipe":
+        os.mkfifo(path)
+    with log.open("a", encoding="utf-8") as handle:
+        assert audit._ends_a_line(handle.fileno(), path)
+        handle.write("cut")
+        handle.flush()
+        assert not audit._ends_a_line(handle.fileno(), path)
+
+
+@pytest.mark.posix_only
+def test_a_pipe_that_takes_the_name_of_the_log_gets_no_reader(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "audit.jsonl"
+    log = AuditLog(path)
+    log.vault_purge(1)
+    inspect, samestat, tried = audit._ends_a_line, os.path.samestat, []
+
+    def replaced(descriptor: int, name: Path) -> bool:
+        path.rename(tmp_path / "old")
+        os.mkfifo(path)
+        return inspect(descriptor, name)
+
+    def while_open(one: os.stat_result, two: os.stat_result) -> bool:
+        with pytest.raises(OSError) as refused:  # another writer finds no reader
+            os.close(os.open(path, os.O_WRONLY | os.O_NONBLOCK))
+        tried.append(refused.value.errno)
+        return samestat(one, two)
+
+    monkeypatch.setattr(audit, "_ends_a_line", replaced)
+    monkeypatch.setattr(os.path, "samestat", while_open)
+    log.vault_purge(2)
+    assert tried == [errno.ENXIO]
+    assert [line["sessions"] for line in _read(tmp_path / "old")] == [1, 2]
+
+
+@pytest.mark.posix_only
+@pytest.mark.parametrize("daily", [False, True])
+def test_a_log_deleted_during_the_write_is_a_failed_write(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, daily: bool
+) -> None:
+    log = RequestAuditLog(tmp_path) if daily else AuditLog(tmp_path / "audit.jsonl")
+    write = (lambda: log.write("x", {"n": 1})) if daily else (lambda: log.vault_purge(1))
+    write()
+    (path,) = tmp_path.iterdir()
+    inspect = audit._ends_a_line
+
+    def deleted(descriptor: int, name: Path) -> bool:
+        path.unlink()
+        return inspect(descriptor, name)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(audit, "_ends_a_line", deleted)
+        with pytest.raises(FileNotFoundError):
+            write()
+    write()
+    assert len(_read(path)) == 1
+
+
+@pytest.mark.posix_only
+def test_a_pipe_as_the_log_waits_for_its_reader(tmp_path: Path) -> None:
+    path = tmp_path / "pipe"
+    os.mkfifo(path)
+    writer = threading.Thread(target=AuditLog(path).vault_purge, args=(1,), daemon=True)
+    writer.start()
+    writer.join(0.3)
+    assert writer.is_alive()
+    assert json.loads(path.read_text(encoding="utf-8"))["sessions"] == 1
+    writer.join(5)

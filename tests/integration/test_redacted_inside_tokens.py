@@ -100,12 +100,16 @@ def _many_pins(count: int) -> str:
 
 
 def _seconds(gateway: Gateway, key: str, text: str) -> float:
-    session = gateway.session(key)
-    started = time.process_time()
-    out = session.pseudonymize(text)
-    elapsed = time.process_time() - started
-    assert "100000" not in out and "200000" not in out
-    return elapsed
+    """Mean CPU seconds over calls that together fill MEASURE_SECONDS, each in a new session."""
+    calls, elapsed = 0, 0.0
+    while elapsed < MEASURE_SECONDS:
+        session = gateway.session(f"{key}-{calls}")
+        started = time.process_time()
+        out = session.pseudonymize(text)
+        elapsed += time.process_time() - started
+        calls += 1
+        assert "100000" not in out and "200000" not in out
+    return elapsed / calls
 
 
 def test_masking_scales_linearly(gateway: Gateway, time_limit: None) -> None:

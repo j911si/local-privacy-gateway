@@ -123,7 +123,8 @@ def test_serve_starts_a_non_loopback_bind_with_a_token_file(
     monkeypatch.setenv("PGW_PROXY_AUTH_TOKEN_FILE", str(_token_file(tmp_path)))
 
     assert cli.main(["serve", "--listen", "100.101.102.103:8787"]) == cli.EXIT_OK
-    assert started == [{"host": "100.101.102.103", "port": 8787, "log_level": "info"}]
+    assert started == [{"host": "100.101.102.103", "port": 8787, "log_level": "info",
+                        "timeout_graceful_shutdown": 30}]
 
 
 def test_serve_with_the_opt_out_starts_and_warns_loudly(

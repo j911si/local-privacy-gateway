@@ -15,7 +15,7 @@ from pathlib import Path
 from types import TracebackType
 from typing import Self
 
-from privacy_gateway.audit import AuditLog
+from privacy_gateway.audit import AuditBatch, AuditLog, error_code
 from privacy_gateway.classes import ClassRegistry, Policy
 from privacy_gateway.config import Config, load_config
 from privacy_gateway.detect import Pipeline
@@ -67,6 +67,7 @@ class Gateway:
         self.audit = AuditLog(self.config.audit.path)
         self._pipeline = Pipeline(self.config)
         self._vault: Vault | None = None
+        self._unpurged: list[str] = []  # ids `session` could not purge, for the proxy to retry
         self._audit_ids: OrderedDict[str, str] = OrderedDict()
 
     def __enter__(self) -> Self:
@@ -95,9 +96,15 @@ class Gateway:
         """Open a session that keeps its token mapping across calls."""
         if key is None:
             session_id = self.vault.create_session("", self.config.hash())
-        else:
-            session_id = self.vault.get_or_create_session(key, self.config.hash())
-        return GatewaySession(self, session_id)
+            try:
+                return GatewaySession(self, session_id)
+            except Exception:
+                try:
+                    self._discard(session_id)  # the caller never learns its id
+                except Exception:  # noqa: BLE001 - the first error counts
+                    self._unpurged.append(session_id)
+                raise
+        return GatewaySession(self, self.vault.get_or_create_session(key, self.config.hash()))
 
     def pseudonymize(self, text: str) -> PseudonymizeResult:
         """Replace every detected value with a token; fails closed on any leak."""
@@ -115,7 +122,7 @@ class Gateway:
             raise
         except Exception as exc:
             self._discard(session_id)
-            self.audit.error(type(exc).__name__, PSEUDONYMIZE_STAGE)
+            self.audit.error(error_code(exc), PSEUDONYMIZE_STAGE)
             raise
         summary = SummaryReport(
             counts=report.counts_by_class(),
@@ -225,7 +232,7 @@ class GatewaySession:
             )
             raise
         except Exception as exc:
-            self._gateway.audit.error(type(exc).__name__, SESSION_STAGE)
+            self._gateway.audit.error(error_code(exc), SESSION_STAGE)
             if isinstance(exc, VaultError):
                 self._reload()
             raise
@@ -336,15 +343,12 @@ class GatewaySession:
 
     def restore(self, text: str, mode: str | None = None) -> RestoreResult:
         """Map tokens back to the values recorded for this session."""
-        resolved = mode if mode is not None else self._gateway.config.restore.mode
-        result = restore_text(text, self._entries, resolved)
-        self._gateway.audit.restore(
-            self._gateway._audit_id(self.session_id),
-            result.restored_count,
-            len(result.unknown_tokens),
-            resolved,
-        )
-        return result
+        current = SessionSnapshot(self._gateway, self.session_id, self._entries)
+        return current.restore(text, mode)
+
+    def snapshot(self) -> SessionSnapshot:
+        """The mappings of this moment, usable from another thread while the session goes on."""
+        return SessionSnapshot(self._gateway, self.session_id, self.entries())
 
     def restore_text(self, text: str) -> str:
         """Restored text only."""
@@ -619,6 +623,36 @@ class GatewaySession:
     def _known_changed(self) -> None:
         self._generation += 1
         self._results.clear()
+
+
+class SessionSnapshot:
+    """A fixed copy of a session's mappings; restoring reads neither the session nor the vault."""
+
+    def __init__(
+        self, gateway: Gateway, session_id: str, entries: Mapping[str, VaultEntry]
+    ) -> None:
+        self._audit = gateway.audit
+        self._audit_id = gateway._audit_id(session_id)
+        self._mode = gateway.config.restore.mode
+        self._entries = entries
+
+    def hold_audit(self) -> AuditBatch:
+        """From now on hold the restore lines of this snapshot until the batch is written."""
+        self._audit = self._audit.batch()
+        return self._audit
+
+    def entries(self) -> Mapping[str, VaultEntry]:
+        """Every token mapping the session knew."""
+        return self._entries
+
+    def restore(self, text: str, mode: str | None = None) -> RestoreResult:
+        """Map tokens back to the values of this snapshot."""
+        resolved = mode if mode is not None else self._mode
+        result = restore_text(text, self._entries, resolved)
+        self._audit.restore(
+            self._audit_id, result.restored_count, len(result.unknown_tokens), resolved
+        )
+        return result
 
 
 def _with_glued_short(

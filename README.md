@@ -30,7 +30,7 @@ anonymization, and using it does not make a workflow compliant with GDPR or any 
 
 | | |
 |---|---|
-| Status | Alpha, version 0.2.3 |
+| Status | Alpha, version 0.2.4 |
 | Python | 3.12 or newer |
 | Systems | macOS, Linux and, new in 0.2.1, Windows ([differences](#windows)) |
 | Languages | Global formats everywhere; names, addresses and labels in German and English |
@@ -57,9 +57,9 @@ claude --model "sonnet[1m]"
 ## Design principles
 
 These principles guide the project. The second column says how far each one is implemented
-in 0.2.3; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
+in 0.2.4; the [roadmap](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md) has the planned work.
 
-| Principle | In 0.2.3 |
+| Principle | In 0.2.4 |
 |---|---|
 | International by Design | Every rule runs on every text; no detector depends on the language of the text. Global formats (IBAN, cards, e-mail, IP addresses, phone numbers with a country code, cloud keys, labelled secrets) work everywhere. Country-specific identifiers and the vocabulary for names, labels and addresses cover German and English only. Country and language packs are planned. |
 | Local by Policy | Detection, the vault and all logs stay on your machine. The core package has no network code, and a test enforces that. The proxy sends only the pseudonymized request to the upstream you configure. |
@@ -446,7 +446,7 @@ What protects the key differs from macOS and Linux:
 | `PGW_PROXY_DEBUG_DIR` | unset | Directory for one JSON dump per transformed request (mode `0600` in a `0700` directory). Contains the **pseudonymized** body. |
 | `PGW_PROXY_RESCAN_BUDGET` | `10` | Seconds the rescan of one request may take; must be finite and above zero. Past it the request fails with 503 and nothing is sent. |
 | `PGW_PROXY_MAX_BODY_BYTES` | `33554432` (32 MiB) | Largest request body the proxy reads, see [Availability limits](#availability-limits). Must be above zero. |
-| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may hold a slot at the same time (bodies are read in parallel, detection still runs one request at a time), see [Availability limits](#availability-limits). Must be above zero. |
+| `PGW_PROXY_MAX_CONCURRENT` | `4` | Requests that may hold a slot at the same time (bodies are read in parallel, detection runs in one worker thread, one request at a time), see [Availability limits](#availability-limits). Must be above zero. |
 | `PGW_PROXY_ADMISSION_WAIT` | `60` | Seconds a request waits for a free slot before it gets 503; finite and above zero. |
 | `PGW_PROXY_PASSTHROUGH_PATHS` | unset (empty) | Comma-separated exact paths that may receive `POST`/`PUT`/`PATCH`/`DELETE` and are forwarded unchanged. Every other such request outside `/v1/messages` and `/v1/messages/count_tokens` gets 422. |
 | `PGW_PROXY_AUTH_TOKEN` | unset | When set, every request except `GET /health` needs the header `x-pgw-auth` with this value, else 401. The header is never forwarded or logged. `install-launchd` refuses this variable; use the file variant. |
@@ -477,8 +477,11 @@ pgw pseudonymize [FILE|-] [--config PATH] [--out PATH] [--session-file PATH]
                           [--session-key KEY] [--report json|text]
 ```
 
-Writes the pseudonymized text to stdout or `--out` (mode `0600`). The session id always goes to
-stderr; `--session-file` additionally writes it to a file with mode `0600`.
+Writes the pseudonymized text to stdout or `--out`. The session id always goes to stderr;
+`--session-file` additionally writes it to a file. On Linux and macOS a new file gets mode
+`0600` (less what the umask removes) and an existing file keeps its mode. An output that is the
+input file is refused, also through a link or `>> file`, and so is an audit log that is the input or
+an output. The [known limits](#known-limits) name what `pgw` cannot protect.
 
 ```bash
 uv run pgw pseudonymize letter.txt --out letter.safe.txt --session-file sid.txt --report text
@@ -944,17 +947,19 @@ stream ends there. The default `keep_token` leaves the placeholder in place and 
 continue.
 
 Each decision is logged in `tool-restore-YYYY-MM-DD.jsonl` next to the request log, one
-`tool_restore` record per answer with placeholders in tool calls:
+`tool_restore` record per answer with placeholders in tool calls. A streamed answer gets one record
+for each piece with decisions, all with the same `request_id`. A record is written before the client
+gets the tool call it is about:
 
 ```json
 {"v": 2, "event": "tool_restore", "ts": "...", "request_id": "<same as the proxy_request line>",
  "streaming": false, "on_deny": "keep_token",
- "entries": [{"tool": "Bash", "path": "content[0].input{0}", "cls": "IBAN", "decision": "kept"}]}
+ "entries": [{"tool": "other", "path": "content[0].input{0}", "cls": "IBAN", "decision": "kept"}]}
 ```
 
 `decision` is `restored`, `kept` or `blocked`. `path` addresses object members by position like the
-request log, so no key text appears. The tool name comes from the model: characters outside
-letters, digits, `_` and `-` are written as `\uXXXX`, and the name is cut to 64 characters. No
+request log, so no key text appears. The tool name comes from the model and could hold a value, so
+only names from your own rules are written, every other one as `other`. No
 value, no token and no hash of either is written. The file has its own name so readers of
 `audit-*.jsonl` do not see an unknown event.
 
@@ -975,9 +980,12 @@ keeps working. Strategies (`PGW_PROXY_SESSION_STRATEGY`):
 | `header` | The `X-PGW-Session` header, else a session for this request only. |
 | `single` | One fixed key for everything. |
 
-A request session restores the placeholders of its own answer and is purged from the vault when
-the request or its stream ends, so a client without a key never sees another client's values.
-Its next turn gets new placeholders. Before 0.2.0 all such requests shared one key per process.
+A request session is purged from the vault before the request goes upstream. Its answer is restored
+from a copy of the mappings in memory, so a client without a key never sees another client's values.
+If the vault is locked by another program, nothing is sent and the proxy retries the purge before the
+next check, once a minute and on shutdown. If these attempts fail too, the session stays in the
+vault until `pgw vault purge --older-than <days>`, which removes sessions with a key of that age too.
+The next turn of a client without a key gets new placeholders. Before 0.2.0 all such requests shared one key per process.
 
 The key must match `[A-Za-z0-9._-]{1,64}`; anything else is refused with HTTP 400
 (`privacy_gateway_session`) before anything is scanned or forwarded. This holds for every request,
@@ -1199,7 +1207,7 @@ Limits of this setup:
 | 502 | `privacy_gateway_upstream` | The upstream connection failed. |
 | 499 | `privacy_gateway_disconnected` | The client closed the connection before the upstream call. Nothing is sent upstream. |
 | 503 | `privacy_gateway_timeout` | The rescan of the body exceeded `PGW_PROXY_RESCAN_BUDGET`. Nothing is sent upstream. |
-| 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Nothing is sent upstream. |
+| 503 | `privacy_gateway_busy` | No free slot within `PGW_PROXY_ADMISSION_WAIT`; the answer carries `Retry-After: 10`. Also, without that header, for a new request while the proxy shuts down. Nothing is sent upstream. |
 
 Upstream status codes and error bodies are passed through unchanged.
 
@@ -1218,15 +1226,57 @@ proxy had before it became a setting. It leaves room for Claude Code requests th
 A request holds one of `PGW_PROXY_MAX_CONCURRENT` slots from reading its body until the upstream
 call starts, so streamed answers do not hold one. `GET /health` never waits for a slot. A body
 that stops arriving for `PGW_PROXY_ADMISSION_WAIT` seconds gets 408 and frees its slot. Every
-408, 413, 499 and 503 in the table above writes a `proxy_request` line with `verdict: error`, and
-all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
+408, 413, 499 and 503 in the table above, except the 503 during shutdown, writes a `proxy_request`
+line with `verdict: error`, and all but the rescan timeout (`privacy_gateway_timeout`) also a warning without values in the service
 log (`refused 413 on /v1/messages before the upstream call`).
 
-Detection runs on the event loop. While one large request is checked, `/health` and every other
-request wait: 1 MiB of synthetic prose took about 8 s on the development machine, and `/health`
-answered only after it. The slots limit how many bodies are read at the same time and how long a
-request waits for one; the number of waiting requests is not limited. The slots do not make
-detection parallel and do not keep it from blocking the loop. The connect timeout to the upstream is 10 s and starts after detection.
+Detection runs in one worker thread, one request at a time. While one large request is checked,
+`/health` and streamed answers go on, but every other request that needs a check waits for it. The
+slots limit how many bodies are read at the same time and how long a request waits for one; the
+number of waiting requests is not limited. The slots do not make detection parallel. The connect
+timeout to the upstream is 10 s and starts after detection.
+
+The answers in between are slower, because the thread and the event loop share one interpreter and
+a single pattern search over a long text cannot be interrupted. Longest wait in three runs on the
+development machine, with one synthetic text of 800 KB per request and `PGW_PROXY_RESCAN_BUDGET`
+raised to 900 (with the default of 10 s a large body can end in 503 instead):
+
+| While 800 KB are checked (8 s) | Longest `/health` | Longest gap in the stream |
+|---|---|---|
+| no answer streams | 0.12 s | |
+| one answer streams, 50 pieces per second | 0.14 s | 0.52 s |
+
+Before 0.2.4 `/health` and the stream stood still for the whole check. Larger texts cause longer
+waits.
+
+The audit lines of the event loop are written by a second thread with room for 64 jobs. A request
+that finds no room waits with its lines until there is some; no line is dropped for lack of room. If
+the disk reports an error, each line is tried once, the answer is held back and the service log, if
+it can be written, gets the number of failed writes; one write can hold several lines. A write that
+ends in the middle of a line leaves an unreadable piece in the log; if the log is a regular file,
+the next line starts on a new one. On Windows this can fail if `pgw` and the proxy write to the same
+log at the same moment. On Linux and macOS, a write counts as failed if the filesystem reports that
+the open regular log file has no remaining links after the write.
+
+If the disk hangs instead, answers and refusals wait for their lines without a time limit. Neither
+the number of waiting requests nor their memory is limited, so on a disk that hangs for good the
+proxy can use up the memory of the machine. `/health` does not check the disk: it goes on answering
+with status 200 as long as the service log can be written. If the service log is on the hanging
+disk, the whole proxy can stop. Watch the disk separately, cap the memory of the service and restart
+it in such a case.
+
+Restored values wait for their audit line, unless you have switched that log off. The request does
+not wait: it goes to the provider, with its placeholders, before its line in the request log is
+written. After a crash at that moment it was sent and has no line.
+
+After SIGTERM the proxy takes no new connections. Running requests get 30 s, then they are
+cancelled; they still wait for their audit lines. For up to 10 s more the proxy closes the vault and
+waits for what is left, then the service log names the number of open requests and of audit writes in
+the queue. A write of the thread that checks shows there only as an open request. The process ends when these writes are done. On a disk that hangs for good it does not end by
+itself, and what your service manager then kills can lack audit lines. The same holds for a crash or a
+power failure: a line counts as written when the operating system has accepted it. Give the service
+manager more than 40 s; systemd waits 90 s by default, and `install-launchd` sets 60 s. A launchd job
+from an earlier version has to be installed again for this.
 
 With systemd, `MemoryMax=` in the unit caps the memory of the service; see the commented line in
 `docs/systemd/privacy-gateway-proxy.service.example`.
@@ -1342,6 +1392,11 @@ Each line lists every field of the request:
   `POST /v1/messages/count_tokens` again afterwards, with everything the conversation has taught the
   session. Only the exact query `beta=true`, which Claude Code sends every time, skips the second
   scan. The access log of uvicorn never shows the query.
+- A request that is cancelled or fails before it has a line gets one with `verdict: error`, without
+  fields. It may already have been sent when it was cancelled. Requests that are passed through
+  unchanged have no line, as before. While the proxy shuts down it accepts no new connections. A
+  request on a connection that is still open can get 503, with only a warning in the service log, or
+  find the connection closed.
 
 `session` is a random audit id of 12 hex characters (`secrets.token_hex(6)`). The proxy draws
 it the first time it sees a session key and keeps the pair in memory only (the 4096 most recent
@@ -1444,7 +1499,7 @@ restore:
 person:
   record_gender_from_salutation: true   # false: never put a gender into a PERSON token
 
-languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.3
+languages: [de, en]             # reserved: read, but has no effect on detection in 0.2.4
 
 min_confidence: 0.5             # 0..1; findings below this are dropped
 ```
@@ -1574,16 +1629,53 @@ Supporting properties:
   so that the same value gets the same token whatever its line ending is. A value the library or the
   proxy stored with other line breaks takes over those of the file when `pgw restore` writes a CRLF
   or CR file.
+- **Files the shell opens.** `> file` empties the file before `pgw` starts. `1<>file` lets `pgw`
+  write over the content, for example the text of `--help`. `>> file 2>&1` puts the session id into
+  the same file as the output, and `--out pipe 2>pipe` sends both to the reader of that pipe: `pgw`
+  compares files, not pipes. The id restores nothing without your vault and its key. `2<>file` on a
+  file that is neither input nor output is written over by messages of `pseudonymize` and `restore`.
+- **Dropped messages.** If standard error is a file, the message about a wrong call can be missing, for
+  example with `pgw pseudonymize in.txt --report log 2>>log`, where `log` could be an input. The same
+  goes for errors when `pgw` may not look at the input and cannot compare the two. The exit code
+  remains.
+- **Replacing files.** `--out` and `--session-file` are replaced in place, so that permissions and
+  links stay. `pgw` secures the space of each file before it replaces it, but if the process is
+  killed, the computer stops or a write fails during the replacement, an old file can end with a
+  part of the new content, or hold a mixture of both. The same can happen if another program writes
+  to the file at that moment. On copy-on-write or compressing file systems, and for files with
+  holes, the disk can still fill up during the replacement.
+- **Output that stays after an error.** Some systems report a failed write only when the file is
+  closed. `pgw` then ends with exit code 1, but the file stays, possibly complete. After
+  `pgw restore` it holds the original values, so delete it if you do not need it.
+- **Session id written last.** `pgw` first replaces `--out`, then writes the session id to standard
+  error and at last to `--session-file`. If that last step fails, `--out` is already replaced, and
+  the session file can hold nothing, a part of the id or all of it; use the id from standard error.
+  This happens with a full disk, with a device or pipe that takes no data, and on Linux with a named
+  pipe of another user in a shared folder such as `/tmp`, which the system can refuse to open
+  although it looks writable. After an error an empty session file can stay, for example behind a
+  dangling link.
+- **Audit log.** The check against input and outputs does not cover `2>>` on the audit log, which puts
+  the session id there, nor a path through a folder that does not exist yet (`later/../in.txt`).
+- **`pgw` inside a Python program.** If the program replaces the standard streams, the checks of
+  redirected files do not always apply.
+- **Damaged vault data.** Not every damage is detected: unexpected but valid JSON is accepted, damaged
+  session data can appear in `vault list` or an error message, and a damaged revision number ends in a
+  traceback. A traceback is not held back: with `2<>file` it writes over that file.
+- **Python 3.12.0 on Windows** can refuse files on FAT32 or exFAT drives. Use 3.12.1 or later.
 - **`ß`/`SS` case folding** is not covered by the leak check, so a value written `Straße` in the
   input and `STRASSE` in the output would not be flagged.
-- **Large requests block the proxy.** Detection runs on the event loop, one request at a time. While
-  a large request is checked, every other request and `/health` wait. 1 MiB of prose took between
-  about 8 s and 29 s in our measurements (29 s with 0.2.0 and a cold vault), so a body near the
-  32 MiB limit holds other sessions for minutes. The [availability limits](#availability-limits)
+- **Large requests hold up other requests.** Detection runs in one worker thread, one request at a
+  time. While a large request is checked, every other request that needs a check waits. `/health` and
+  streamed answers go on, with pauses that grow with the size of a single text. 1 MiB of prose took
+  between about 8 s and 29 s in our measurements (29 s with 0.2.0 and a cold vault), so a body near
+  the 32 MiB limit holds other requests for minutes. The [availability limits](#availability-limits)
   bound the body size and the admitted requests, but pseudonymization has no time budget; the rescan
   stops after 10 s with 503. The default rules run in linear time. A pattern you change in your YAML
-  uses the plain regex scan and has no such guarantee. Moving detection off the event loop is
-  [planned](https://github.com/j911si/local-privacy-gateway/blob/main/ROADMAP.md).
+  uses the plain regex scan and has no such guarantee.
+- **A disk that hangs for good stops the proxy.** Requests wait for their audit lines without a time
+  limit and use memory without a limit, and the proxy does not end by itself after SIGTERM. What is
+  killed then can lack audit lines or leave an unfinished one. See [availability
+  limits](#availability-limits).
 - **Numbers in forwarded JSON.** Detection reads strings. A JSON number, for example an ID stored
   as a number inside a tool input or in the `classifier_context` of Claude Code's `safeguards`,
   is neither replaced nor rescanned and goes out as it is.
@@ -1621,9 +1713,9 @@ Supporting properties:
   same person.
 - **A locked vault can keep a request session.** If another process locks the vault for more than 10
   seconds, requests that write to it can fail with HTTP 500. The session of a request without a key
-  stays in the vault if the lock also stops its deletion: its values encrypted, its tokens, data
-  classes and attributes [readable](#vault). `pgw vault list` shows it and `pgw vault purge
-  --session <id>` removes it.
+  stays in the vault if the lock also stops its deletion and the later attempts of the proxy to
+  delete it: its values encrypted, its tokens, data classes and attributes [readable](#vault). `pgw
+  vault list` shows it and `pgw vault purge --session <id>` removes it.
 - **Names recognized too late.** A request is checked against what its session knows at that moment.
   `Schneider` without any context goes out in clear, in the text and in the query, if `Frau
   Schneider` comes only in a later request, or in a parallel one that has not taught the session the

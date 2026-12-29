@@ -336,18 +336,13 @@ def test_text_blocks_are_not_the_business_of_the_guard() -> None:
     assert check.entries == []
 
 
-@pytest.mark.parametrize(
-    ("name", "expected"),
-    [
-        ("Bash", "Bash"),
-        ("mcp__mail__send", "mcp__mail__send"),
-        ("Write\u200b", "Write\\u200b"),
-        ("a b", "a\\u0020b"),
-        ("x" * 100, "x" * 64 + "…"),
-    ],
-)
-def test_tool_names_are_escaped_and_cut_for_the_audit(name: str, expected: str) -> None:
-    assert tool_policy.audit_name(name) == expected
+@pytest.mark.parametrize("name", ["Bash", IBAN, "Write\u200b", "write", "x" * 100, None, ["Write"]])
+def test_a_tool_name_outside_the_own_rules_is_not_audited(name: Any) -> None:
+    check = guard(WRITE_IBAN)
+    check.restore_input(0, "Write", {"content": "<IBAN_001>"})
+    check.restore_input(1, name, {"content": "<IBAN_001>"})
+
+    assert [item["tool"] for item in check.entries] == ["Write", "other"]
 
 
 # --- streaming ------------------------------------------------------------------------------
@@ -467,7 +462,7 @@ def test_several_tool_calls_in_one_stream_are_judged_by_their_own_name() -> None
     assert json.loads(inputs[1]) == {"content": "<IBAN_001>"}
     assert json.loads(inputs[2]) == {"content": IBAN}
     assert [(item["tool"], item["decision"]) for item in check.entries] == [
-        ("Write", "restored"), ("Bash", "kept")
+        ("Write", "restored"), ("other", "kept")
     ]
 
 
@@ -619,7 +614,7 @@ async def test_a_prompt_injected_tool_call_never_gets_the_real_value(
     assert record["v"] == 2
     assert record["streaming"] is stream
     assert {item["decision"] for item in record["entries"]} == {"kept"}
-    assert {item["tool"] for item in record["entries"]} == {name}
+    assert {item["tool"] for item in record["entries"]} == {"other"}
     (proxy_request,) = [
         json.loads(line)
         for line in next((tmp_path / "audit").glob("audit-*.jsonl")).read_text().splitlines()
@@ -646,7 +641,7 @@ async def test_an_allowed_rule_restores_through_the_proxy(
     ]
     (record,) = audit_records(tmp_path)
     assert [(item["tool"], item["cls"], item["decision"]) for item in record["entries"]] == [
-        ("Write", "IBAN", "restored"), ("Write", "EMAIL", "kept"), ("Bash", "IBAN", "kept")
+        ("Write", "IBAN", "restored"), ("Write", "EMAIL", "kept"), ("other", "IBAN", "kept")
     ]
     assert_no_value_in_audit(tmp_path)
 

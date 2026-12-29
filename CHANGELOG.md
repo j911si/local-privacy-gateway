@@ -4,6 +4,90 @@ All notable changes to this project are documented in this file. The format foll
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), versions follow
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 0.2.4 - 2026-12-29
+
+### Changed
+- The proxy checks requests in one worker thread instead of on its event loop. While a large request
+  is checked, `/health` and streamed answers of other conversations go on. Still only one request is
+  checked at a time, and the others wait for it. The availability limits in the README have the
+  measurements.
+- The proxy writes the audit lines of streamed answers and refused requests in a second thread. The
+  restore lines of a piece are in the file before the piece is sent; if they cannot be written, the
+  piece is held back. This now holds for the lines about tool calls too: a streamed answer writes one
+  `tool_restore` record per piece with decisions instead of one at the end, with the same
+  `request_id`.
+  That thread has room for 64 jobs; further requests wait with their lines, none is dropped for lack
+  of room. Each of its writes is tried once, also for a cancelled request, and the service log gets
+  the number of failed writes without their text. The lines of a check are written by the thread that
+  checks.
+- If the disk hangs for good, requests wait without a limit in time, number or memory, and the proxy
+  does not end by itself. The README describes this as a [known limit](README.md#known-limits).
+- After a write that ended in the middle of an audit line, the next line starts on a new one if the
+  log is a regular file. The README names an exception on Windows. Before, both were unreadable.
+- A request that is cancelled or fails before it has a line in the request log gets one with
+  `verdict: error`.
+- After SIGTERM running answers have 30 s, then they are cancelled. Before, the proxy waited for them
+  without a limit. It then waits up to 10 s for open requests and names in the service log how many
+  are left. The process ends only after its audit writes are done. `install-launchd` sets
+  `ExitTimeOut` to 60 s.
+- The tool restore log names only tools from your own rules, every other one is `other`. The model
+  chooses the name, so it could hold a protected value.
+- An answer is restored from the mappings the session had when its request was cleared for sending.
+- A session without a key is purged from the vault before its request goes upstream. If the purge
+  fails, nothing is sent, and the proxy tries again before the next check, once a minute and on
+  shutdown. These attempts can fail too; the session then remains until
+  `pgw vault purge --older-than` removes it. Before, an aborted stream could leave such a session in the vault.
+- An error inside a check reaches the logs only as the name of a built-in, SQLite or own exception
+  type, else as `other`, and without its text. If a second error follows, such as a failed purge
+  after an audit line that could not be written, both are named.
+- If a header carries a finding and the query string holds a name that only the body made
+  recognizable, the answer is 422 as for the header alone. A value the rules find in the query on
+  their own still gets 400 first.
+- On shutdown the proxy closes its vault after the checks that are still running.
+- `create_app` refuses a gateway whose vault is already open or that serves another application.
+- `pgw pseudonymize` and `pgw restore` refuse an `--out` that is the input file, also through
+  another path, a symbolic link, a hard link or `< file`; the same holds for `--session-file` of
+  `pgw pseudonymize` and for standard output redirected with `>> file`. Before, they replaced or
+  extended the original. Standard output and standard error may still share another file.
+- The two commands also refuse to run when standard error goes into a file that is the input or a
+  named output: exit code 1 and no message. If that shows only at the end, the messages are dropped
+  and the exit code stays as it is. Pipes are not compared.
+- With standard error in a file, messages of every `pgw` command arrive there when it ends, or before
+  it waits for the reader of a named pipe given as `--session-file`. The message about a wrong call
+  is dropped (exit code 2 stays) if it would overwrite bytes the file already has, for example with
+  `2<>file`. Other errors of `validate`, `classes` and `vault` follow this rule too, and those of `validate`
+  never go into its input. A file opened with `2>>file` gets the message about a wrong call, with one
+  exception: for `pseudonymize`, `restore` and an unknown command it is dropped if that file may be
+  the input, because it is standard input or a word of the call names it. After a wrong call of
+  `validate`, `2>>file` on its own input appends the message there. Windows does not
+  tell `pgw` whether a file was opened for appending; there the position in the file decides alone.
+- `--out` and `--session-file` ending in a path separator (`file.txt/`, `file.txt/.`) are refused with
+  exit code 2. Before, `file.txt` was replaced.
+- `pgw pseudonymize` and `pgw restore` refuse an audit log (`audit.path`) that is the input or an
+  output. Before, audit lines were appended to the input.
+
+### Fixed
+- If a session without a key cannot be created and its purge fails too, the proxy tries the purge
+  again later and reports the first error.
+- The proxy closes the upstream answer when the client left before the first byte was sent.
+- The error for an unknown vault session no longer contains the session id, which could reach the
+  service log.
+- A full disk normally no longer costs the old content of `--out` or `--session-file`. What the new
+  content needs beyond the size of the old one is written behind it and synced before the file is
+  replaced. After an error it is cut off again, unless that fails too or another program has written
+  to the file. The session id is written last, so `--out` is already replaced if its file has no
+  room for the 32 characters. The README names the [limits](README.md#known-limits).
+- `--session-file` and `--out` on the same file are refused; the session id replaced the output. A
+  `--session-file` that is a regular file and cannot be opened is noticed before an existing `--out`
+  file is replaced. For a named pipe only the write permission is checked then. A pipe is opened
+  after the output is written and gets nothing if another file or pipe has taken its place.
+- With standard error closed (`2>&-`), the session id of `pgw pseudonymize` no longer goes to standard
+  output.
+- Input that is not UTF-8 ends `pgw` with an error message instead of a traceback; with standard error
+  closed there is only the exit code.
+- A vault database that cannot be read, or a mapping that cannot be decrypted or parsed, ends `pgw`
+  with an error message instead of a traceback.
+
 ## 0.2.3 - 2026-12-28
 
 ### Fixed

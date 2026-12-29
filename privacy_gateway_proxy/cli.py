@@ -23,6 +23,7 @@ from privacy_gateway_proxy.settings import (
 
 EXIT_OK = 0
 EXIT_ERROR = 1
+GRACE_S = 30  # for running requests after SIGTERM, then uvicorn cancels them
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
@@ -124,7 +125,10 @@ def _serve(args: argparse.Namespace) -> int:
         level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s"
     )
     log_startup(settings)
-    uvicorn.run(app, host=settings.listen_host, port=settings.listen_port, log_level="info")
+    uvicorn.run(
+        app, host=settings.listen_host, port=settings.listen_port, log_level="info",
+        timeout_graceful_shutdown=GRACE_S,
+    )
     return EXIT_OK
 
 
